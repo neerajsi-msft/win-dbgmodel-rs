@@ -34,7 +34,10 @@ jobs:
           "CDB=$cdb" >> $env:GITHUB_ENV
           $debuggers >> $env:GITHUB_PATH
       - name: Build extension examples
-        run: cargo build --workspace --locked
+        run: |
+          cargo build --workspace --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "HELLO_EX_DLL=$((Resolve-Path 'target\debug\hello_ex.dll').Path)" >> $env:GITHUB_ENV
       - name: Test workspace
         run: cargo test --workspace --all-targets --locked && cargo test --workspace --doc --locked
 

@@ -36,7 +36,8 @@ use syn::{
 ///
 /// Members are exposed using the PascalCase form of the function name unless
 /// overridden with `name = "..."`. Writable properties name their setter:
-/// `#[property(setter = set_label)]`.
+/// `#[property(setter = set_label)]`. If `cfg` disables the setter, the
+/// property remains readable.
 ///
 /// Members may be re-entered by DbgModel calls they make. Keep mutable state
 /// in a `dbgmodel::ModelCell`: with `&mut Host` a member can borrow it
@@ -116,6 +117,7 @@ fn expand_target(target: Target, attributes: TokenStream, item: TokenStream) -> 
 /// `manual`.
 /// An `#[iterable]` member eagerly materializes and boxes all its items
 /// when iteration starts.
+/// A property or indexer whose setter is disabled by `cfg` is read-only.
 #[proc_macro_attribute]
 pub fn instance_model(attributes: TokenStream, item: TokenStream) -> TokenStream {
     let attributes =
@@ -264,7 +266,7 @@ fn expand_model(options: TargetOptions, mut implementation: ItemImpl) -> syn::Re
     let mut registrations = Vec::new();
     for function in member_functions(&mut implementation) {
         let (kind, options, attribute) = take_member_attribute(function)?;
-        let mut conditions = conditional_attributes(&function.attrs)?;
+        let condition = cfg_condition(&function.attrs)?;
         let signature = &function.sig;
         let shape = Shape::analyze(signature)?;
         if let Some(receiver) = shape.receiver {
@@ -278,14 +280,13 @@ fn expand_model(options: TargetOptions, mut implementation: ItemImpl) -> syn::Re
             "property" => {
                 shape.expect_values(signature, 0, "property getters")?;
                 let get = box_result(&lift(&shape.call(signature, None, &[]), signature));
-                match &options.setter {
-                    None => quote! {
+                setter_registration(
+                    &signatures,
+                    options.setter.as_ref(),
+                    quote! {
                         extension.add_read_only_property(#name, move |__host, __context| #get)?;
                     },
-                    Some(setter) => {
-                        let setter = find_setter(&signatures, setter)?;
-                        conditions.extend(conditional_attributes(&setter.attrs)?);
-                        let setter_signature = &setter.sig;
+                    |setter_signature| {
                         let setter_shape = Shape::analyze(setter_signature)?;
                         if setter_shape.receiver.is_some() {
                             return Err(syn::Error::new_spanned(
@@ -298,15 +299,15 @@ fn expand_model(options: TargetOptions, mut implementation: ItemImpl) -> syn::Re
                             &setter_shape.call(setter_signature, None, &[unbox_value()]),
                             setter_signature,
                         ));
-                        quote! {
+                        Ok(quote! {
                             extension.add_property(
                                 #name,
                                 move |__host, __context| #get,
                                 move |__host, __context, __value| #set,
                             )?;
-                        }
-                    }
-                }
+                        })
+                    },
+                )?
             }
             "method" => {
                 options.reject_setter()?;
@@ -328,7 +329,7 @@ fn expand_model(options: TargetOptions, mut implementation: ItemImpl) -> syn::Re
                 ));
             }
         };
-        registrations.push(quote!(#(#conditions)* { #registration }));
+        registrations.push(quote!(#[cfg(#condition)] { #registration }));
     }
 
     if registrations.is_empty() {
@@ -426,7 +427,7 @@ fn automatic_registration(
         ));
     }
     let self_ty = implementation.self_ty.clone();
-    let conditions = conditional_attributes(&implementation.attrs)?;
+    let condition = cfg_condition(&implementation.attrs)?;
     let slot = quote!(::dbgmodel::__private::RegistrationSlot<#registration>);
     implementation.items.push(parse_quote! {
         #[doc(hidden)]
@@ -445,7 +446,7 @@ fn automatic_registration(
         }
     });
     Ok(quote! {
-        #(#conditions)*
+        #[cfg(#condition)]
         const _: () = {
             #[allow(unsafe_code)]
             #[::dbgmodel::__private::linkme::distributed_slice(::dbgmodel::__private::MODELS)]
@@ -490,12 +491,16 @@ fn expand_instance_model(
 
     let signatures = signatures(&implementation);
     let mut constructors = Vec::new();
+    let mut constructor_conditions = Vec::new();
     let mut registrations = Vec::new();
     let mut deconstructors = Vec::new();
-    let mut has_display = use_display_trait;
+    let mut display_conditions = Vec::new();
+    if use_display_trait {
+        display_conditions.push(quote!(all()));
+    }
     for function in member_functions(&mut implementation) {
         let (kind, options, attribute) = take_member_attribute(function)?;
-        let mut conditions = conditional_attributes(&function.attrs)?;
+        let condition = cfg_condition(&function.attrs)?;
         let signature = &function.sig;
         let shape = Shape::analyze(signature)?;
         if kind != "constructor" {
@@ -511,32 +516,31 @@ fn expand_instance_model(
             "property" => {
                 shape.expect_values(signature, 0, "property getters")?;
                 let get = box_result(&lift(&shape.call(signature, data.clone(), &[]), signature));
-                match &options.setter {
-                    None => quote! {
+                setter_registration(
+                    &signatures,
+                    options.setter.as_ref(),
+                    quote! {
                         model.add_read_only_property(#name, move |__host, __context, __data| #get)?;
                     },
-                    Some(setter) => {
-                        let setter = find_setter(&signatures, setter)?;
-                        conditions.extend(conditional_attributes(&setter.attrs)?);
-                        let setter_signature = &setter.sig;
+                    |setter_signature| {
                         let setter_shape = Shape::analyze(setter_signature)?;
                         setter_shape.expect_mutable_receiver(setter_signature)?;
                         setter_shape.check_instance_host()?;
                         setter_shape.expect_values(setter_signature, 1, "property setters")?;
                         let value_type = setter_shape.values[0];
                         let set = discard(&lift(
-                            &setter_shape.call(setter_signature, data, &[quote!(__value)]),
+                            &setter_shape.call(setter_signature, data.clone(), &[quote!(__value)]),
                             setter_signature,
                         ));
-                        quote! {
+                        Ok(quote! {
                             model.add_property(
                                 #name,
                                 move |__host, __context, __data| #get,
                                 move |__context, __data, __value: #value_type| #set,
                             )?;
-                        }
-                    }
-                }
+                        })
+                    },
+                )?
             }
             "method" if shape.is_mutable() => {
                 // Arguments are unboxed before, and the result boxed after,
@@ -561,19 +565,13 @@ fn expand_instance_model(
                 }
             }
             "display" => {
-                if use_display_trait {
-                    return Err(syn::Error::new_spanned(
-                        attribute,
-                        "`#[display]` conflicts with the model's `display` option",
-                    ));
-                }
-                if has_display {
-                    return Err(syn::Error::new_spanned(attribute, "duplicate `#[display]`"));
-                }
-                has_display = true;
+                let previous = quote!(any(#(#display_conditions),*));
+                display_conditions.push(condition.clone());
                 shape.expect_values(signature, 0, "display functions")?;
                 let value = lift(&shape.call(signature, data, &[]), signature);
                 quote! {
+                    #[cfg(#previous)]
+                    ::core::compile_error!("only one display implementation may be enabled");
                     model.add_display_string(move |__host, __context, __data, __metadata| {
                         #value.map(|__value| ::std::string::ToString::to_string(&__value))
                     })?;
@@ -604,14 +602,13 @@ fn expand_instance_model(
                     signature,
                 ));
                 let dimensionality = dimensionality as u64;
-                match &options.setter {
-                    None => quote! {
+                setter_registration(
+                    &signatures,
+                    options.setter.as_ref(),
+                    quote! {
                         model.add_read_only_indexer(#dimensionality, move |__host, __context, __data, __indexers| #get)?;
                     },
-                    Some(setter) => {
-                        let setter = find_setter(&signatures, setter)?;
-                        conditions.extend(conditional_attributes(&setter.attrs)?);
-                        let setter_signature = &setter.sig;
+                    |setter_signature| {
                         let setter_shape = Shape::analyze(setter_signature)?;
                         setter_shape.expect_mutable_receiver(setter_signature)?;
                         setter_shape.check_instance_host()?;
@@ -625,10 +622,10 @@ fn expand_instance_model(
                         let (pattern, ty, mut arguments) = tuple_arguments(index_types);
                         arguments.push(quote!(__value));
                         let set = discard(&lift(
-                            &setter_shape.call(setter_signature, data, &arguments),
+                            &setter_shape.call(setter_signature, data.clone(), &arguments),
                             setter_signature,
                         ));
-                        quote! {
+                        Ok(quote! {
                             model.add_indexer(
                                 #dimensionality,
                                 move |__host, __context, __data, __indexers| #get,
@@ -637,9 +634,9 @@ fn expand_instance_model(
                                     #set
                                 },
                             )?;
-                        }
-                    }
-                }
+                        })
+                    },
+                )?
             }
             "equatable" | "comparable" => {
                 shape.expect_values(signature, 1, "comparison functions")?;
@@ -674,44 +671,41 @@ fn expand_instance_model(
                 let (arity, arguments) = method_arguments(&shape, &name);
                 let value = lift(&shape.call(signature, None, &arguments), signature);
                 constructors.push(quote! {
-                    #(#conditions)* {
+                    #[cfg(#condition)] {
+                        #[cfg(any(#(#constructor_conditions),*))]
+                        ::core::compile_error!("only one `#[constructor]` may be enabled");
                         model.set_constructor(move |__host, __arguments| {
                             #arity
                             #value
                         })?;
                     }
                 });
+                constructor_conditions.push(condition);
                 continue;
             }
             "deconstructor" => {
                 require_name(&model_name, &attribute, "deconstructors")?;
                 shape.expect_values(signature, 0, "deconstructors")?;
                 let value = lift(&shape.call(signature, data, &[]), signature);
-                deconstructors.push(quote! {
-                    #(#conditions)* {
-                        model.add_deconstructor(move |__host, __context, __data| {
-                            ::dbgmodel::__private::BoxValues::box_values(&#value?, __host)
-                        })?;
-                    }
-                });
+                deconstructors.push((condition, value));
                 continue;
             }
             _ => unreachable!(),
         };
-        registrations.push(quote!(#(#conditions)* { #registration }));
+        registrations.push(quote!(#[cfg(#condition)] { #registration }));
     }
-    if constructors.len() > 1 {
-        return Err(syn::Error::new_spanned(
-            &implementation.self_ty,
-            "only one `#[constructor]` may be declared",
-        ));
-    }
-    if !deconstructors.is_empty() && constructors.is_empty() {
-        return Err(syn::Error::new_spanned(
-            &implementation.self_ty,
-            "`#[deconstructor]` requires a `#[constructor]`",
-        ));
-    }
+    let has_constructor = quote!(any(#(#constructor_conditions),*));
+    let deconstructors = deconstructors.into_iter().map(|(condition, value)| {
+        quote! {
+            #[cfg(#condition)] {
+                #[cfg(not(#has_constructor))]
+                ::core::compile_error!("`#[deconstructor]` requires an enabled `#[constructor]`");
+                model.add_deconstructor(move |__host, __context, __data| {
+                    ::dbgmodel::__private::BoxValues::box_values(&#value?, __host)
+                })?;
+            }
+        }
+    });
     if use_display_trait {
         registrations.push(quote! {
             model.add_display_string(|_, _, __data, _| {
@@ -1064,41 +1058,60 @@ fn require_name(name: &Option<LitStr>, attribute: &Attribute, what: &str) -> syn
     }
 }
 
-fn signatures(implementation: &ItemImpl) -> HashMap<String, ImplItemFn> {
-    implementation
-        .items
-        .iter()
-        .filter_map(|item| match item {
-            ImplItem::Fn(function) => Some((function.sig.ident.to_string(), function.clone())),
-            _ => None,
-        })
-        .collect()
+fn signatures(implementation: &ItemImpl) -> HashMap<String, Vec<ImplItemFn>> {
+    let mut signatures = HashMap::new();
+    for item in &implementation.items {
+        if let ImplItem::Fn(function) = item {
+            signatures
+                .entry(function.sig.ident.to_string())
+                .or_insert_with(Vec::new)
+                .push(function.clone());
+        }
+    }
+    signatures
 }
 
-fn find_setter<'a>(
-    signatures: &'a HashMap<String, ImplItemFn>,
-    setter: &Ident,
-) -> syn::Result<&'a ImplItemFn> {
-    signatures.get(&setter.to_string()).ok_or_else(|| {
+fn setter_registration(
+    signatures: &HashMap<String, Vec<ImplItemFn>>,
+    setter: Option<&Ident>,
+    read_only: Tokens,
+    writable: impl Fn(&Signature) -> syn::Result<Tokens>,
+) -> syn::Result<Tokens> {
+    let Some(setter) = setter else {
+        return Ok(read_only);
+    };
+    // Mutually exclusive cfgs can give several setters the same Rust name.
+    let candidates = signatures.get(&setter.to_string()).ok_or_else(|| {
         syn::Error::new_spanned(setter, "setter must be a function in this implementation")
+    })?;
+    let mut conditions = Vec::new();
+    let mut registrations = Tokens::new();
+    for candidate in candidates {
+        let condition = cfg_condition(&candidate.attrs)?;
+        let registration = writable(&candidate.sig)?;
+        registrations.extend(quote! { #[cfg(#condition)] { #registration } });
+        conditions.push(condition);
+    }
+    Ok(quote! {
+        #registrations
+        #[cfg(not(any(#(#conditions),*)))] { #read_only }
     })
 }
 
-fn conditional_attributes(attributes: &[Attribute]) -> syn::Result<Vec<Tokens>> {
+fn cfg_condition(attributes: &[Attribute]) -> syn::Result<Tokens> {
     let mut conditions = Vec::new();
     for attribute in attributes {
-        if let Some(condition) = conditional_meta(&attribute.meta)? {
-            conditions.push(quote!(#[#condition]));
-        }
+        conditions.extend(conditional_meta(&attribute.meta)?);
     }
-    Ok(conditions)
+    Ok(quote!(all(#(#conditions),*)))
 }
 
 fn conditional_meta(meta: &Meta) -> syn::Result<Option<Tokens>> {
-    if meta.path().is_ident("cfg") {
-        return Ok(Some(quote!(#meta)));
-    }
     if let Meta::List(list) = meta {
+        if list.path.is_ident("cfg") {
+            let predicate = &list.tokens;
+            return Ok(Some(quote!(all(#predicate))));
+        }
         if list.path.is_ident("cfg_attr") {
             let args = list.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)?;
             let mut args = args.iter();
@@ -1108,7 +1121,8 @@ fn conditional_meta(meta: &Meta) -> syn::Result<Option<Tokens>> {
                     conditions.extend(conditional_meta(attribute)?);
                 }
                 if !conditions.is_empty() {
-                    return Ok(Some(quote!(cfg_attr(#predicate, #(#conditions),*))));
+                    // cfg_attr(P, cfg(Q)) excludes the item only when P && !Q.
+                    return Ok(Some(quote!(any(not(#predicate), all(#(#conditions),*)))));
                 }
             }
         }

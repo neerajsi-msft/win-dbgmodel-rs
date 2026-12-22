@@ -41,11 +41,32 @@ fn conditional_provider_members_compile() {
     struct Instance;
     #[dbgmodel::instance_model(manual, name = "Rust.DbgModel.ConditionalTest")]
     impl Instance {
+        #[dbgmodel::constructor]
+        fn new() -> Self {
+            Self
+        }
+
         #[cfg(any())]
         #[dbgmodel::constructor]
         fn excluded_constructor() -> Self {
             Self
         }
+
+        #[dbgmodel::property(setter = set_value)]
+        fn value(&self) -> u64 {
+            42
+        }
+
+        #[cfg_attr(all(), cfg_attr(all(), cfg(any())))]
+        fn set_value(&mut self, _value: u64) {}
+
+        #[dbgmodel::indexer(setter = set_at)]
+        fn at(&self, index: u64) -> u64 {
+            index
+        }
+
+        #[cfg(any())]
+        fn set_at(&mut self, _index: u64, _value: u64) {}
 
         #[cfg_attr(all(), cfg(any()))]
         #[dbgmodel::deconstructor]
@@ -66,4 +87,27 @@ fn conditional_provider_members_compile() {
     assert_eq!(Extension::value(), 1);
     assert_eq!(Extension::included(), 1);
     assert_eq!(Instance.included(), 1);
+
+    #[cfg(feature = "unchecked")]
+    {
+        let (manager, debug_host) = dbgmodel_sys::manager::acquire_data_model().unwrap();
+        dbgmodel::unchecked::with_interfaces(manager, debug_host, |host| {
+            let extension = Extension::create_dbgmodel_model(host).unwrap();
+            let model = Instance::register_dbgmodel_instance_model(host).unwrap();
+            let instance = model.construct_instance(host, &[]).unwrap();
+            let replacement = host.box_value(&7u64).unwrap();
+            for (object, expected) in [(extension.model_object(), 1), (&instance, 42)] {
+                let view = object.with(host);
+                assert_eq!(
+                    view.get_key("Value").unwrap().unbox::<u64>().unwrap(),
+                    expected
+                );
+                assert!(view.set_key_value("Value", &replacement).is_err());
+            }
+            let view = instance.with(host);
+            let indices = [host.box_value(&5u64).unwrap()];
+            assert_eq!(view.index(&indices).unwrap().unbox::<u64>().unwrap(), 5);
+            assert!(view.set_index(&indices, &replacement).is_err());
+        });
+    }
 }

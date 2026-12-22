@@ -90,35 +90,43 @@ fn unregister_models(host: &Host<'_>) -> Result<(), Error> {
     error.map_or(Ok(()), Err)
 }
 
-fn finish_teardown(session: Rc<Session>) -> Result<(), Error> {
-    match unregister_models(&Host::new(&session)) {
+fn teardown<T>(
+    state: &AtomicU8,
+    slot: &Cell<Option<T>>,
+    expected: u8,
+    cleanup: impl FnOnce(&T) -> Result<(), Error>,
+) -> Result<(), Error> {
+    if state.load(Ordering::Acquire) != expected {
+        return Ok(());
+    }
+    // Only the owner has a session. Reject other threads before changing state.
+    let session = slot.take().ok_or_else(|| {
+        Error::failed("DbgModel extension teardown must run on its initialization thread")
+    })?;
+    // Removing a model can re-enter DebugExtensionCanUnload.
+    state.store(EXTENSION_UNINITIALIZING, Ordering::Release);
+    match cleanup(&session) {
         Ok(()) => {
             drop(session);
-            EXTENSION_STATE.store(EXTENSION_UNINITIALIZED, Ordering::Release);
+            state.store(EXTENSION_UNINITIALIZED, Ordering::Release);
             Ok(())
         }
         Err(error) => {
-            EXTENSION_SESSION.with(|slot| slot.set(Some(session)));
-            EXTENSION_STATE.store(EXTENSION_CLEANUP_PENDING, Ordering::Release);
+            slot.set(Some(session));
+            state.store(EXTENSION_CLEANUP_PENDING, Ordering::Release);
             Err(error)
         }
     }
 }
 
-fn begin_teardown<T>(
-    state: &AtomicU8,
-    session: &Cell<Option<T>>,
-) -> Result<Option<(T, bool)>, Error> {
-    let previous = state.load(Ordering::Acquire);
-    if !matches!(previous, EXTENSION_INITIALIZED | EXTENSION_CLEANUP_PENDING) {
-        return Ok(None);
-    }
-    // The owner session is thread-local; do not change global state on a foreign thread.
-    let session = session.take().ok_or_else(|| {
-        Error::failed("DbgModel extension teardown must run on its initialization thread")
-    })?;
-    state.store(EXTENSION_UNINITIALIZING, Ordering::Release);
-    Ok(Some((session, previous == EXTENSION_INITIALIZED)))
+fn detach_models(expected: u8, uninitialize: impl FnOnce(&mut Host<'_>)) -> Result<(), Error> {
+    EXTENSION_SESSION.with(|slot| {
+        teardown(&EXTENSION_STATE, slot, expected, |session| {
+            let mut host = Host::new(session);
+            uninitialize(&mut host);
+            unregister_models(&host)
+        })
+    })
 }
 
 pub(crate) fn initialize_extension(
@@ -144,15 +152,14 @@ pub(crate) fn initialize_extension(
 
     let result =
         register_models(&Host::new(&session)).and_then(|()| initialize(&mut Host::new(&session)));
+    EXTENSION_SESSION.with(|slot| slot.set(Some(session)));
     match result {
         Ok(()) => {
-            EXTENSION_SESSION.with(|slot| slot.set(Some(session)));
             EXTENSION_STATE.store(EXTENSION_INITIALIZED, Ordering::Release);
             Ok(())
         }
         Err(mut error) => {
-            uninitialize(&mut Host::new(&session));
-            if let Err(cleanup) = finish_teardown(session) {
+            if let Err(cleanup) = detach_models(EXTENSION_INITIALIZING, uninitialize) {
                 error.append_context(format_args!("model cleanup failed: {cleanup}"));
             }
             if !dbgmodel_sys::can_unload() {
@@ -164,21 +171,19 @@ pub(crate) fn initialize_extension(
 }
 
 pub(crate) fn uninitialize_extension(uninitialize: impl FnOnce(&mut Host<'_>)) {
-    match EXTENSION_SESSION.with(|slot| begin_teardown(&EXTENSION_STATE, slot)) {
-        Ok(Some((session, run_callback))) => {
-            if run_callback {
-                uninitialize(&mut Host::new(&session));
-            }
-            if let Err(error) = finish_teardown(session) {
-                eprintln!("failed to unregister DbgModel extension models: {error}");
-            }
-        }
-        Ok(None) => {}
-        Err(error) => eprintln!("{error}"),
+    if let Err(error) = detach_models(EXTENSION_INITIALIZED, uninitialize) {
+        eprintln!("failed to unregister DbgModel extension models: {error}");
     }
 }
 
 pub(crate) fn extension_can_unload() -> windows_core::HRESULT {
+    // DbgEng calls Uninitialize once, but may ask CanUnload repeatedly.
+    if EXTENSION_STATE.load(Ordering::Acquire) == EXTENSION_CLEANUP_PENDING {
+        if let Err(error) = detach_models(EXTENSION_CLEANUP_PENDING, |_| {}) {
+            eprintln!("failed to retry DbgModel extension cleanup: {error}");
+            return S_FALSE;
+        }
+    }
     if EXTENSION_STATE.load(Ordering::Acquire) != EXTENSION_UNINITIALIZED
         || !dbgmodel_sys::can_unload()
     {
@@ -236,6 +241,9 @@ pub mod __private {
 /// the raw DbgEng notification code and argument.
 /// Teardown must run on the initialization thread. A call from another
 /// thread reports an error and leaves the extension non-unloadable.
+/// If automatic detachment fails, each `DebugExtensionCanUnload` on the
+/// initialization thread retries outstanding removals once, without
+/// repeating the extension's uninitialization callback.
 ///
 /// The macro also exports `DebugExtensionCanUnload`, which keeps the DLL
 /// loaded while provider objects are alive. Objects created by
@@ -329,13 +337,50 @@ mod tests {
         std::thread::scope(|scope| {
             scope
                 .spawn(|| {
-                    assert!(begin_teardown(&state, &Cell::<Option<()>>::new(None)).is_err());
+                    assert!(teardown(
+                        &state,
+                        &Cell::<Option<()>>::new(None),
+                        EXTENSION_INITIALIZED,
+                        |_| panic!("foreign cleanup")
+                    )
+                    .is_err());
                     assert_eq!(state.load(Ordering::Acquire), EXTENSION_INITIALIZED);
                 })
                 .join()
                 .unwrap();
         });
-        assert_eq!(begin_teardown(&state, &owner).unwrap(), Some(((), true)));
+        teardown(&state, &owner, EXTENSION_INITIALIZED, |_| Ok(())).unwrap();
+        assert_eq!(state.load(Ordering::Acquire), EXTENSION_UNINITIALIZED);
+    }
+
+    #[test]
+    fn pending_cleanup_only_retries_on_the_owner_and_cannot_reenter() {
+        let state = AtomicU8::new(EXTENSION_INITIALIZED);
+        let owner = Cell::new(Some(()));
+        assert!(teardown(&state, &owner, EXTENSION_INITIALIZED, |_| {
+            Err(Error::failed("busy"))
+        })
+        .is_err());
+        assert!(teardown(
+            &state,
+            &Cell::<Option<()>>::new(None),
+            EXTENSION_CLEANUP_PENDING,
+            |_| panic!("foreign retry")
+        )
+        .is_err());
+        teardown(&state, &owner, EXTENSION_INITIALIZED, |_| {
+            panic!("duplicate uninitialize")
+        })
+        .unwrap();
+        teardown(&state, &owner, EXTENSION_CLEANUP_PENDING, |_| {
+            assert_eq!(state.load(Ordering::Acquire), EXTENSION_UNINITIALIZING);
+            teardown(&state, &owner, EXTENSION_CLEANUP_PENDING, |_| {
+                panic!("nested retry")
+            })
+        })
+        .unwrap();
+        assert_eq!(state.load(Ordering::Acquire), EXTENSION_UNINITIALIZED);
+        assert!(owner.get().is_none());
     }
 
     #[test]
