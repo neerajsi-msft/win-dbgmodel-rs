@@ -1,0 +1,292 @@
+//! A complete high-level extension: `HelloModel` adds members to the current
+//! process, and `SamplePoint` exposes Rust-owned instance data.
+//!
+//! Start with `HelloModel::hello`, then `label` for shared mutable state.
+//! `thread_count` shows how to iterate a debugger collection.
+
+#![cfg(windows)]
+
+use std::cmp::Ordering;
+use std::fmt;
+
+use dbgmodel::{Error, Host, ModelCell, Object, ObjectRef};
+
+thread_local! {
+    static LOADED_MODULE_EXTENSION: ModelCell<Option<dbgmodel::ExtensionModel>> =
+        const { ModelCell::new(None) };
+    static LABEL: ModelCell<String> = ModelCell::new(String::from("initial label"));
+}
+
+/// A Rust value projected into the data model as a typed instance.
+///
+/// The framework stores each instance in an `Rc<ModelCell<SamplePoint>>`.
+/// Read-only members borrow `&self` and may call the engine. Mutating members
+/// borrow `&mut self`, cannot take a host or `ObjectRef`, and return Rust values
+/// that are boxed after the exclusive borrow ends.
+///
+/// The `display` option uses this type's `Display` implementation. The other
+/// concept attributes below provide iteration, indexing, and comparisons.
+struct SamplePoint {
+    value: u64,
+}
+
+impl fmt::Display for SamplePoint {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "SamplePoint({})", self.value)
+    }
+}
+
+#[dbgmodel::instance_model(name = "Rust.DbgModel.SamplePoint", display)]
+impl SamplePoint {
+    #[dbgmodel::constructor]
+    fn new(value: u64) -> Self {
+        Self { value }
+    }
+
+    /// Together with the named model and constructor, these arguments let
+    /// DbgModel recreate an instance.
+    #[dbgmodel::deconstructor]
+    fn constructor_arguments(&self) -> (u64,) {
+        (self.value,)
+    }
+
+    #[dbgmodel::property]
+    fn value(&self) -> u64 {
+        self.value
+    }
+
+    #[dbgmodel::property]
+    fn display_text(&self, instance: ObjectRef<'_>) -> Result<String, Error> {
+        instance.to_display_string(None)
+    }
+
+    /// A bound context already carries its host; no separate `&Host` parameter
+    /// is needed to box the comparison operand.
+    #[dbgmodel::property]
+    fn comparison_to_42(&self, instance: ObjectRef<'_>) -> Result<String, Error> {
+        let other = instance.host().box_value(&42u64)?;
+        Ok(format!(
+            "{}:{}",
+            instance.compare(&other)?,
+            instance.is_equal_to(&other)?
+        ))
+    }
+
+    /// Engine operations return host-bound views. Detach the result to return
+    /// an owned `Object` from a member.
+    #[dbgmodel::property]
+    fn indexed_value(&self, instance: ObjectRef<'_>) -> Result<Object, Error> {
+        let host = instance.host();
+        Ok(instance.index(&[host.box_value(&0u64)?])?.detach())
+    }
+
+    #[dbgmodel::property]
+    fn iterated_sum(&self, instance: &ObjectRef<'_>) -> Result<u64, Error> {
+        let mut sum = 0u64;
+        for item in instance.iter()? {
+            sum = sum
+                .checked_add(item?.value().unbox::<u64>()?)
+                .ok_or_else(|| Error::failed("iterated sum overflowed"))?;
+        }
+        Ok(sum)
+    }
+
+    /// No host is available while `&mut self` is borrowed.
+    #[dbgmodel::method]
+    fn double(&mut self) -> Result<u64, Error> {
+        let doubled = self.doubled()?;
+        self.value = doubled;
+        Ok(doubled)
+    }
+
+    /// `None` becomes DbgModel's "no value", rather than an error.
+    #[dbgmodel::method]
+    fn scaled(&self, factor: u64) -> Option<u64> {
+        self.value.checked_mul(factor)
+    }
+
+    #[dbgmodel::iterable]
+    fn values(&self) -> Result<[u64; 2], Error> {
+        Ok([self.value, self.doubled()?])
+    }
+
+    fn doubled(&self) -> Result<u64, Error> {
+        self.value
+            .checked_mul(2)
+            .ok_or_else(|| Error::failed("SamplePoint doubling overflowed"))
+    }
+
+    #[dbgmodel::indexer(setter = set_at)]
+    fn at(&self, index: u64) -> Result<u64, Error> {
+        Self::check_index(index)?;
+        Ok(self.value)
+    }
+
+    fn set_at(&mut self, index: u64, value: u64) -> Result<(), Error> {
+        Self::check_index(index)?;
+        self.value = value;
+        Ok(())
+    }
+
+    fn check_index(index: u64) -> Result<(), Error> {
+        if index == 0 {
+            Ok(())
+        } else {
+            Err(Error::out_of_bounds("SamplePoint index is out of bounds"))
+        }
+    }
+
+    #[dbgmodel::equatable]
+    fn equals(&self, other: u64) -> bool {
+        self.value == other
+    }
+
+    #[dbgmodel::comparable]
+    fn compare_to(&self, other: u64) -> Ordering {
+        self.value.cmp(&other)
+    }
+}
+
+/// Members attach to `Debugger.Models.Process`, so they're available through
+/// `@$curprocess` in WinDbg. The macros check arity, unbox arguments, and box
+/// results. Names become PascalCase (`thread_count` becomes `ThreadCount`);
+/// use `name = "..."` on a member attribute to override that.
+struct HelloModel;
+
+#[dbgmodel::extend("Debugger.Models.Process")]
+impl HelloModel {
+    #[dbgmodel::property]
+    fn hello() -> &'static str {
+        "Hello from Rust DbgModel"
+    }
+
+    /// Both callbacks access the same `ModelCell`. The shared borrow can span
+    /// engine calls; the setter's exclusive borrow prevents engine calls until
+    /// it ends. `try_borrow` reports re-entrant conflicts instead of panicking.
+    #[dbgmodel::property(setter = set_label)]
+    fn label(host: &Host) -> Result<String, Error> {
+        LABEL.with(|label| Ok(label.try_borrow(host)?.clone()))
+    }
+
+    fn set_label(host: &mut Host, value: String) -> Result<(), Error> {
+        LABEL.with(|label| {
+            *label.try_borrow_mut(host)? = value;
+            Ok(())
+        })
+    }
+
+    /// Construct through the model's DbgModel concept.
+    /// `create_instance` can instead wrap a Rust value directly.
+    #[dbgmodel::property]
+    fn typed_point(host: &Host) -> Result<Object, Error> {
+        SamplePoint::registered_model()?.construct_instance(host, &[host.box_value(&42u64)?])
+    }
+
+    #[dbgmodel::method]
+    fn greet() -> String {
+        String::from("Hello from a Rust DbgModel method")
+    }
+
+    /// A method's `Error` message is returned to the debugger as an error
+    /// object: an overflowing `@$curprocess.Add(...)` prints "Add overflowed".
+    #[dbgmodel::method]
+    fn add(left: u64, right: u64) -> Result<u64, Error> {
+        left.checked_add(right)
+            .ok_or_else(|| Error::failed("Add overflowed"))
+    }
+
+    /// `ObjectRef` supplies both the context and its host. Returned views keep
+    /// that host binding across chained calls.
+    #[dbgmodel::method]
+    fn thread_count(context: ObjectRef<'_>) -> Result<u64, Error> {
+        let threads = context.get_key("Threads")?;
+        threads
+            .iter()?
+            .try_fold(0, |count, item| item.map(|_| count + 1))
+    }
+}
+
+/// `type_model` supplies the base model for a native type, and
+/// `type_extension` extends its existing model. These examples don't depend
+/// on the target actually having this placeholder type.
+mod type_registration_examples {
+    use dbgmodel::{Error, Host, Object};
+
+    /// Declared for the type in two specific modules; any version matches
+    /// unless `min_version` or `max_version` is given.
+    pub(super) struct TypeModel;
+
+    #[dbgmodel::type_model("_RUST_DBGModelExample", module = ["ntdll", "kernelbase"])]
+    impl TypeModel {
+        #[dbgmodel::property]
+        fn description(host: &Host, _context: &Object) -> Result<Object, Error> {
+            host.box_value(&"type-signature model")
+        }
+    }
+
+    /// `manual`: `initialize` decides at load time which modules it covers.
+    pub(super) struct TypeExtension;
+
+    #[dbgmodel::type_extension("_RUST_DBGModelExample", manual)]
+    impl TypeExtension {
+        #[dbgmodel::property]
+        fn description(host: &Host, _context: &Object) -> Result<Object, Error> {
+            host.box_value(&"type-signature extension")
+        }
+    }
+}
+
+/// Setup that can't be declared on the model types. It runs after the
+/// declared models are registered.
+///
+/// `TypeExtension` is registered only for the candidate modules that are
+/// loaded when the extension starts. The registration lives in a thread-local
+/// until `uninitialize` drops it, which unregisters it.
+fn initialize(host: &mut Host) -> Result<(), Error> {
+    let mut signatures = Vec::new();
+    for module_name in ["ntdll", "kernelbase"] {
+        if let Ok(module) = host.find_module(module_name) {
+            signatures.push(host.type_signature(
+                type_registration_examples::TypeExtension::TYPE_SIGNATURE,
+                Some(&module),
+            )?);
+        }
+    }
+    if signatures.is_empty() {
+        return Ok(());
+    }
+    let mut extension =
+        type_registration_examples::TypeExtension::create_dbgmodel_model_for(host, &signatures)?;
+    extension.register(host)?;
+    LOADED_MODULE_EXTENSION.with(|slot| -> Result<(), Error> {
+        *slot.try_borrow_mut(host)? = Some(extension);
+        Ok(())
+    })
+}
+
+/// Runs before the declared models are unregistered, and also if
+/// initialization fails partway through.
+fn uninitialize(host: &mut Host) {
+    // The taken model is dropped, and so unregistered, at the end of this
+    // statement, after the slot's borrow has ended.
+    LOADED_MODULE_EXTENSION
+        .with(|slot| slot.try_borrow_mut(host).map(|mut slot| slot.take()))
+        .expect("loaded-module extension slot is borrowed");
+}
+
+dbgmodel::extension_entry!(initialize = initialize, uninitialize = uninitialize);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn doubled_values_check_the_boundary_without_mutating_on_failure() {
+        let mut point = SamplePoint::new(u64::MAX / 2);
+        assert_eq!(point.values().unwrap(), [u64::MAX / 2, u64::MAX - 1]);
+        assert_eq!(point.double().unwrap(), u64::MAX - 1);
+        assert!(point.values().is_err());
+        assert!(point.double().is_err());
+        assert_eq!(point.value(), u64::MAX - 1);
+    }
+}

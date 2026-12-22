@@ -1,0 +1,16 @@
+[package]
+name = "dbgmodel-sys"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "COM wrappers and supplemental bindings for WinDbg's Debugger Data Model"
+
+[package.metadata.docs.rs]
+default-target = "x86_64-pc-windows-msvc"
+
+[dependencies]
+windows.workspace = true
+windows-core.workspace = true
+widestring.workspace = true

@@ -1,0 +1,26 @@
+[package]
+name = "dbgmodel"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Rust APIs for WinDbg's Debugger Data Model"
+
+[package.metadata.docs.rs]
+default-target = "x86_64-pc-windows-msvc"
+features = ["unchecked"]
+
+[dependencies]
+dbgmodel-macros.workspace = true
+dbgmodel-sys.workspace = true
+linkme.workspace = true
+widestring.workspace = true
+windows.workspace = true
+windows-core.workspace = true
+
+
+[features]
+# Exposes `dbgmodel::unchecked`: raw DbgModel interop that bypasses the host
+# token's reentrancy checks.
+unchecked = []

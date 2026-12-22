@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    name: Windows tests (including CDB)
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Provision Debugging Tools for Windows
+        shell: pwsh
+        run: |
+          $debuggers = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\Debuggers\x64'
+          $cdb = Join-Path $debuggers 'cdb.exe'
+          if (-not (Test-Path -LiteralPath $cdb -PathType Leaf)) {
+            $setup = Join-Path $env:RUNNER_TEMP 'winsdksetup.exe'
+            # Windows SDK 10.0.26100.9457 installer, from the Windows SDK downloads page.
+            Invoke-WebRequest 'https://go.microsoft.com/fwlink/?linkid=2382321' -OutFile $setup
+            $installer = Start-Process -FilePath $setup -ArgumentList '/quiet /norestart /features OptionId.WindowsDesktopDebuggers' -Wait -PassThru
+            if ($installer.ExitCode -notin 0, 3010) {
+              throw "Debugging Tools installer exited with $($installer.ExitCode)"
+            }
+          }
+          foreach ($file in 'cdb.exe', 'dbgeng.dll', 'dbgmodel.dll') {
+            if (-not (Test-Path -LiteralPath (Join-Path $debuggers $file) -PathType Leaf)) {
+              throw "Missing Debugging Tools file: $file"
+            }
+          }
+          "CDB=$cdb" >> $env:GITHUB_ENV
+          $debuggers >> $env:GITHUB_PATH
+      - name: Build extension examples
+        run: cargo build --workspace --locked
+      - name: Test workspace
+        run: cargo test --workspace --all-targets --locked && cargo test --workspace --doc --locked
+

@@ -1,0 +1,21 @@
+[package]
+name = "hello-ex"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[[bin]]
+name = "hello-target"
+path = "src/bin/hello-target.rs"
+
+[dependencies]
+dbgmodel.workspace = true
+windows-core.workspace = true
+
+[dev-dependencies]
+tempfile = { version = "3.27", default-features = false }
+

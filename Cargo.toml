@@ -1,0 +1,36 @@
+[workspace]
+members = [
+    "crates/dbgmodel",
+    "crates/dbgmodel-macros",
+    "crates/dbgmodel-sys",
+    "examples/hello",
+    "examples/hello-raw",
+    "examples/hello-ex",
+]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/neerajsi-msft/win-dbgmodel-rs"
+rust-version = "1.82"
+
+[workspace.dependencies]
+dbgmodel = { version = "0.1.0", path = "crates/dbgmodel" }
+dbgmodel-macros = { version = "0.1.0", path = "crates/dbgmodel-macros" }
+dbgmodel-sys = { version = "0.1.0", path = "crates/dbgmodel-sys" }
+linkme = "0.3.40"
+windows = { version = "0.62.2", default-features = false, features = [
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_System_Diagnostics_Debug_Extensions",
+    "Win32_System_Ole",
+    "Win32_System_Variant",
+] }
+windows-core = "0.62.2"
+widestring = "1.2"
+
+[profile.release]
+panic = "abort"
+

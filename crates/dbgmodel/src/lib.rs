@@ -1,0 +1,163 @@
+//! Rust bindings for writing Windows Debugger Data Model (DbgModel) extensions.
+//!
+//! # The host token
+//!
+//! Engine access goes through a [`Host`] token. The crate creates a token
+//! for extension initialization and uninitialization (see
+//! [`extension_entry!`]) and a fresh one on entry to every provider callback;
+//! user code cannot create, clone or store one.
+//!
+//! The rule is: **every high-level operation that can run extension-provided
+//! code needs the host**. Which operations those are follows from DbgModel
+//! API semantics, not from the objects involved at run time.
+//!
+//! # `Object` and `ObjectRef`
+//!
+//! [`Object`] is an owned, storable handle. It only offers operations that
+//! read the object's own state and cannot run extension code: kind,
+//! intrinsic value and unboxing, location, target type, context, parent
+//! model list and raw (native) value access.
+//!
+//! [`ObjectRef<'h>`](ObjectRef) is a short-lived view of an object bound to
+//! a host, created with [`Object::with`]. It offers everything that may run
+//! extension code: key reads and writes and key enumeration (keys may be
+//! properties or dynamic keys), calls, iteration (creating *and* advancing an
+//! iterator: [`ModelIterator`] and [`KeyEnumerator`] borrow the host),
+//! indexing, display strings, equality and comparison, construction and
+//! deconstruction, dereferencing, runtime-type casts and parent model
+//! changes. Engine operations that return objects return `ObjectRef`s bound
+//! to the same host, so chains need the host only once:
+//!
+//! ```no_run
+//! # fn f(host: &dbgmodel::Host<'_>, process: &dbgmodel::Object) -> Result<(), dbgmodel::Error> {
+//! for thread in process.with(host).get_key("Threads")?.iter()? {
+//!     let _id: u64 = thread?.value().get_key("Id")?.try_into()?;
+//! }
+//! let _owned: u64 = u64::try_from(host.box_value(&42u64)?)?;
+//! # Ok(()) }
+//! ```
+//!
+//! `ObjectRef` dereferences to `Object`; [`ObjectRef::detach`] returns an
+//! owned `Object` for storage. The host also creates objects
+//! (`host.box_value(..)`, `host.synthetic_object()`, ...),
+//! which return plain `Object`s because they are usually stored or passed as
+//! arguments, and navigates the debugger namespace
+//! (`host.current_process()`, `host.evaluate_expression(..)`, ...), which
+//! returns `ObjectRef`s. [`Metadata`] key reads take the host explicitly.
+//! Symbol, type and module queries need no host.
+//!
+//! # Reentrancy
+//!
+//! Any engine call made from a callback may call back into this extension on
+//! the same thread. Where a call lands depends on the models registered at
+//! run time. An exclusive [`ModelCell`] borrow prevents calls through the
+//! host token it borrowed. It does not prevent engine calls through a
+//! different token, including those made by registration destructors, or
+//! through raw interop. Runtime borrow checks are still needed.
+//!
+//! - Keep mutable extension state in a [`ModelCell`]. A shared borrow
+//!   borrows the host shared and may span engine calls; an exclusive borrow
+//!   borrows the host mutably. If a re-entrant callback attempts a
+//!   conflicting borrow, it gets `E_ILLEGAL_METHOD_CALL` instead of a panic.
+//! - Data stored on typed instances lives in a `ModelCell` that the
+//!   framework borrows for you: shared members receive `&Host` and `&T`,
+//!   mutating members receive `&mut T` and no host (see
+//!   [`TypedInstanceModel`]).
+//! - [`ExtensionModel`] callbacks receive `&mut Host`, so they may take
+//!   exclusive borrows of their own `ModelCell` state between engine calls.
+//! - Avoid plain `RefCell`s for state touched by callbacks: `borrow` and
+//!   `borrow_mut` panic on conflict, and a panic in a callback aborts the
+//!   debugger process.
+//! - An `ObjectRef` borrows the host shared, so an exclusive `ModelCell`
+//!   borrow cannot start while one is alive; `detach` it first.
+//!
+//! A `&mut self` member of an `#[instance_model]` cannot ask for the host:
+//!
+//! ```compile_fail
+//! struct Counter(u64);
+//!
+//! #[dbgmodel::instance_model]
+//! impl Counter {
+//!     #[dbgmodel::method]
+//!     fn bump(&mut self, host: &dbgmodel::Host) -> u64 {
+//!         self.0 += 1;
+//!         self.0
+//!     }
+//! }
+//! ```
+//!
+//! nor for a host-bound [`ObjectRef`] context:
+//!
+//! ```compile_fail
+//! struct Counter(u64);
+//!
+//! #[dbgmodel::instance_model]
+//! impl Counter {
+//!     #[dbgmodel::method]
+//!     fn bump(&mut self, instance: dbgmodel::ObjectRef<'_>) -> u64 {
+//!         self.0 += 1;
+//!         self.0
+//!     }
+//! }
+//! ```
+//!
+//! # Unchecked interop
+//!
+//! The raw `dbgmodel-sys` layer is not part of the normal API. The
+//! `unchecked` cargo feature enables `dbgmodel::unchecked`, which re-exports
+//! it and converts between high-level and raw types. Calls made through it
+//! are not tied to the host token and so are **not checked for
+//! reentrancy**.
+//!
+
+#![cfg(windows)]
+// DbgModel COM calls go through the wrappers in dbgmodel-sys.
+// The only unsafe code left here is the DbgEng export contract in __private,
+// allowed explicitly.
+#![deny(unsafe_code)]
+
+mod boxing;
+mod cell;
+mod context;
+mod error;
+mod extension;
+mod host;
+mod intrinsic;
+mod macro_support;
+mod metadata;
+mod object;
+mod provider;
+mod symbols;
+#[cfg(test)]
+mod tests;
+mod types;
+#[cfg(feature = "unchecked")]
+pub mod unchecked;
+
+pub use boxing::{BoxObject, UnboxArguments, UnboxObject};
+pub use cell::ModelCell;
+pub use context::HostContext;
+pub use dbgmodel_macros::{
+    comparable, constructor, deconstructor, display, equatable, extend, indexer, instance_model,
+    iterable, method, property, type_extension, type_model,
+};
+pub use dbgmodel_sys::{can_unload, ProviderObjectGuard};
+pub use error::Error;
+pub use extension::__private;
+pub use host::Host;
+pub use intrinsic::Intrinsic;
+pub use metadata::Metadata;
+pub use object::{
+    IteratedObject, Key, KeyEnumerator, ModelIterator, Object, ObjectRef, RawEnumerator, RawValue,
+};
+pub use symbols::{
+    BaseClass, Constant, Field, Module, Symbol, SymbolChildren, Type, TypeSignature,
+};
+pub use types::{
+    ArrayDimension, CallingConventionKind, IntrinsicKind, LanguageKind, Location, LocationKind,
+    ObjectKind, PointerKind, RawSearchFlags, SymbolKind, TypeKind, VarArgsKind,
+};
+pub use windows::Win32::System::Variant::VARENUM as VariantType;
+pub use windows_core;
+
+pub use provider::{ExtensionModel, Getter, Method, Setter, TypedInstanceModel};

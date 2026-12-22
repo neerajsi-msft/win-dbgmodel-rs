@@ -1,0 +1,74 @@
+use dbgmodel_sys::{KeyStore, ModelError};
+use windows::Win32::Foundation::E_BOUNDS;
+
+use crate::error::wide;
+use crate::{Error, Host, Object, ObjectRef};
+
+/// An owned DbgModel key store used for metadata.
+#[derive(Clone)]
+pub struct Metadata(KeyStore);
+
+impl Metadata {
+    /// Creates an empty metadata store, optionally inheriting from `parent`.
+    pub fn new(host: &Host<'_>, parent: Option<&Metadata>) -> Result<Self, Error> {
+        host.manager()
+            .metadata_store(parent.map(Self::as_sys))
+            .map(Self)
+            .map_err(|error| {
+                Error::from_windows("IDataModelManager::CreateMetadataStore failed", error)
+            })
+    }
+
+    pub(crate) fn from_sys(store: KeyStore) -> Self {
+        Self(store)
+    }
+
+    pub(crate) fn as_sys(&self) -> &KeyStore {
+        &self.0
+    }
+
+    /// Reads a metadata key. Key values may be properties, so this takes
+    /// the host.
+    pub fn get_key<'h>(&self, host: &'h Host<'_>, key: &str) -> Result<ObjectRef<'h>, Error> {
+        let value = self.key_value(key)?.map_err(key_error)?;
+        Ok(ObjectRef::new(host, value))
+    }
+
+    /// Reads a metadata key, returning `None` if it is not set.
+    pub fn try_get_key<'h>(
+        &self,
+        host: &'h Host<'_>,
+        key: &str,
+    ) -> Result<Option<ObjectRef<'h>>, Error> {
+        match self.key_value(key)? {
+            Ok(value) => Ok(Some(ObjectRef::new(host, value))),
+            Err(error) if error.code() == E_BOUNDS => Ok(None),
+            Err(error) => Err(key_error(error)),
+        }
+    }
+
+    fn key_value(&self, key: &str) -> Result<Result<Object, ModelError>, Error> {
+        let key = wide(key)?;
+        Ok(self
+            .0
+            .key_value(&key)
+            .map(|(value, _metadata)| Object::from_sys(value)))
+    }
+
+    /// Sets a metadata key.
+    pub fn set_key(
+        &self,
+        key: &str,
+        value: &Object,
+        metadata: Option<&Metadata>,
+    ) -> Result<(), Error> {
+        let key = wide(key)?;
+        self.0
+            .set_key(&key, value.as_sys(), metadata.map(Self::as_sys))
+            .map_err(|error| Error::from_windows("IKeyStore::SetKey failed", error))
+    }
+}
+
+fn key_error(error: ModelError) -> Error {
+    Error::from_model("IKeyStore::GetKeyValue failed", error)
+}

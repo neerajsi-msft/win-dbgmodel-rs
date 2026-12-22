@@ -1,0 +1,356 @@
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicU8, Ordering};
+
+use windows::Win32::Foundation::{S_FALSE, S_OK};
+
+use crate::host::Session;
+use crate::{Error, Host};
+
+static EXTENSION_STATE: AtomicU8 = AtomicU8::new(EXTENSION_UNINITIALIZED);
+
+const EXTENSION_UNINITIALIZED: u8 = 0;
+const EXTENSION_INITIALIZING: u8 = 1;
+const EXTENSION_INITIALIZED: u8 = 2;
+const EXTENSION_UNINITIALIZING: u8 = 3;
+const EXTENSION_CLEANUP_PENDING: u8 = 4;
+
+thread_local! {
+    /// The session acquired by `DebugExtensionInitialize`, kept for
+    /// `DebugExtensionUninitialize`, which receives no context. Only the
+    /// export glue reads it; everything else receives a `Host`.
+    static EXTENSION_SESSION: Cell<Option<std::rc::Rc<Session>>> = const { Cell::new(None) };
+}
+
+/// A model registered automatically when the extension loads.
+///
+/// The model attributes add one of these to [`MODELS`] unless the model is
+/// marked `manual`.
+#[doc(hidden)]
+pub struct ModelEntry {
+    pub register: fn(&Host<'_>) -> Result<(), Error>,
+    pub unregister: fn(&Host<'_>) -> Result<(), Error>,
+}
+
+#[doc(hidden)]
+#[allow(unsafe_code)]
+#[linkme::distributed_slice]
+pub static MODELS: [ModelEntry];
+
+/// Holds a model's automatic registration on the extension's thread.
+#[doc(hidden)]
+pub struct RegistrationSlot<R>(RefCell<Option<Rc<R>>>);
+
+impl<R> RegistrationSlot<R> {
+    #[allow(clippy::new_without_default)]
+    pub const fn new() -> Self {
+        Self(RefCell::new(None))
+    }
+
+    pub fn set(&self, registration: R) {
+        let previous = self.0.replace(Some(Rc::new(registration)));
+        drop(previous);
+    }
+
+    pub fn get(&self) -> Result<Rc<R>, Error> {
+        self.0
+            .borrow()
+            .clone()
+            .ok_or_else(|| Error::failed("the model is not registered"))
+    }
+
+    pub fn clear(&self, unregister: impl FnOnce(&R) -> Result<(), Error>) -> Result<(), Error> {
+        let registration = self.0.borrow().clone();
+        if let Some(registration) = registration {
+            unregister(&registration)?;
+            self.0.replace(None);
+        }
+        Ok(())
+    }
+}
+
+fn register_models(host: &Host<'_>) -> Result<(), Error> {
+    for entry in MODELS {
+        (entry.register)(host)?;
+    }
+    Ok(())
+}
+
+fn unregister_models(host: &Host<'_>) -> Result<(), Error> {
+    let mut error: Option<Error> = None;
+    for entry in MODELS.iter().rev() {
+        if let Err(failure) = (entry.unregister)(host) {
+            if let Some(error) = &mut error {
+                error.append_context(failure);
+            } else {
+                error = Some(failure);
+            }
+        }
+    }
+    error.map_or(Ok(()), Err)
+}
+
+fn finish_teardown(session: Rc<Session>) -> Result<(), Error> {
+    match unregister_models(&Host::new(&session)) {
+        Ok(()) => {
+            drop(session);
+            EXTENSION_STATE.store(EXTENSION_UNINITIALIZED, Ordering::Release);
+            Ok(())
+        }
+        Err(error) => {
+            EXTENSION_SESSION.with(|slot| slot.set(Some(session)));
+            EXTENSION_STATE.store(EXTENSION_CLEANUP_PENDING, Ordering::Release);
+            Err(error)
+        }
+    }
+}
+
+fn begin_teardown<T>(
+    state: &AtomicU8,
+    session: &Cell<Option<T>>,
+) -> Result<Option<(T, bool)>, Error> {
+    let previous = state.load(Ordering::Acquire);
+    if !matches!(previous, EXTENSION_INITIALIZED | EXTENSION_CLEANUP_PENDING) {
+        return Ok(None);
+    }
+    // The owner session is thread-local; do not change global state on a foreign thread.
+    let session = session.take().ok_or_else(|| {
+        Error::failed("DbgModel extension teardown must run on its initialization thread")
+    })?;
+    state.store(EXTENSION_UNINITIALIZING, Ordering::Release);
+    Ok(Some((session, previous == EXTENSION_INITIALIZED)))
+}
+
+pub(crate) fn initialize_extension(
+    initialize: impl FnOnce(&mut Host<'_>) -> Result<(), Error>,
+    uninitialize: impl FnOnce(&mut Host<'_>),
+) -> Result<(), Error> {
+    EXTENSION_STATE
+        .compare_exchange(
+            EXTENSION_UNINITIALIZED,
+            EXTENSION_INITIALIZING,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        )
+        .map_err(|_| Error::failed("DbgModel extension is already initializing or initialized"))?;
+
+    let session = match Session::acquire() {
+        Ok(session) => session,
+        Err(error) => {
+            EXTENSION_STATE.store(EXTENSION_UNINITIALIZED, Ordering::Release);
+            return Err(error);
+        }
+    };
+
+    let result =
+        register_models(&Host::new(&session)).and_then(|()| initialize(&mut Host::new(&session)));
+    match result {
+        Ok(()) => {
+            EXTENSION_SESSION.with(|slot| slot.set(Some(session)));
+            EXTENSION_STATE.store(EXTENSION_INITIALIZED, Ordering::Release);
+            Ok(())
+        }
+        Err(mut error) => {
+            uninitialize(&mut Host::new(&session));
+            if let Err(cleanup) = finish_teardown(session) {
+                error.append_context(format_args!("model cleanup failed: {cleanup}"));
+            }
+            if !dbgmodel_sys::can_unload() {
+                error.append_context("provider objects still hold references into the extension");
+            }
+            Err(error)
+        }
+    }
+}
+
+pub(crate) fn uninitialize_extension(uninitialize: impl FnOnce(&mut Host<'_>)) {
+    match EXTENSION_SESSION.with(|slot| begin_teardown(&EXTENSION_STATE, slot)) {
+        Ok(Some((session, run_callback))) => {
+            if run_callback {
+                uninitialize(&mut Host::new(&session));
+            }
+            if let Err(error) = finish_teardown(session) {
+                eprintln!("failed to unregister DbgModel extension models: {error}");
+            }
+        }
+        Ok(None) => {}
+        Err(error) => eprintln!("{error}"),
+    }
+}
+
+pub(crate) fn extension_can_unload() -> windows_core::HRESULT {
+    if EXTENSION_STATE.load(Ordering::Acquire) != EXTENSION_UNINITIALIZED
+        || !dbgmodel_sys::can_unload()
+    {
+        return S_FALSE;
+    }
+    S_OK
+}
+
+#[doc(hidden)]
+pub mod __private {
+    pub use super::{ModelEntry, RegistrationSlot, MODELS};
+    pub use crate::macro_support::{check_arity, unbox_argument, BoxValues, IntoComparison};
+    pub use linkme;
+    pub use windows::Win32::Foundation::{E_INVALIDARG, S_OK};
+
+    /// # Safety
+    ///
+    /// Must be called only from the extension's DbgEng initialization callback.
+    #[allow(unsafe_code)]
+    pub unsafe fn initialize_extension(
+        initialize: impl FnOnce(&mut crate::Host<'_>) -> Result<(), crate::Error>,
+        uninitialize: impl FnOnce(&mut crate::Host<'_>),
+    ) -> Result<(), crate::Error> {
+        crate::extension::initialize_extension(initialize, uninitialize)
+    }
+
+    /// # Safety
+    ///
+    /// Must be called only from the extension's DbgEng uninitialization callback.
+    #[allow(unsafe_code)]
+    pub unsafe fn uninitialize_extension(uninitialize: impl FnOnce(&mut crate::Host<'_>)) {
+        crate::extension::uninitialize_extension(uninitialize)
+    }
+
+    pub fn extension_can_unload() -> windows_core::HRESULT {
+        crate::extension::extension_can_unload()
+    }
+}
+
+/// Defines the DbgEng extension exports.
+///
+/// `extension_entry!()` is enough for most extensions: every model declared
+/// with `#[dbgmodel::extend]`, `#[dbgmodel::type_model]`,
+/// `#[dbgmodel::type_extension]`, or `#[dbgmodel::instance_model]` is
+/// registered when the extension loads and unregistered, newest first, when
+/// it unloads or if loading fails. Models marked `manual` are left to the
+/// extension.
+///
+/// For setup that can't be declared that way, add callbacks:
+/// `initialize = f` runs after the declared models are registered and has the
+/// signature `fn(&mut dbgmodel::Host) -> Result<(), dbgmodel::Error>`;
+/// `uninitialize = g` runs before they are unregistered and has the signature
+/// `fn(&mut dbgmodel::Host)`. The uninitialization callback also runs if
+/// initialization fails. The notification callback, `notify = h`, receives
+/// the raw DbgEng notification code and argument.
+/// Teardown must run on the initialization thread. A call from another
+/// thread reports an error and leaves the extension non-unloadable.
+///
+/// The macro also exports `DebugExtensionCanUnload`, which keeps the DLL
+/// loaded while provider objects are alive. Objects created by
+/// `dbgmodel-sys` are counted automatically. Custom COM providers must store
+/// a `dbgmodel::ProviderObjectGuard`.
+#[macro_export]
+macro_rules! extension_entry {
+    (@parse [$($initialize:path)?] [$($uninitialize:path)?] [$($notify:path)?]) => {
+        $crate::extension_entry!(@exports
+            initialize = |host: &mut $crate::Host<'_>| -> ::core::result::Result<(), $crate::Error> {
+                $( $initialize(host)?; )?
+                let _ = host;
+                ::core::result::Result::Ok(())
+            },
+            uninitialize = |host: &mut $crate::Host<'_>| {
+                $( $uninitialize(host); )?
+                let _ = host;
+            }
+            $(, notify = $notify)?
+        );
+    };
+    (@parse [$($i:path)?] [$($u:path)?] [$($n:path)?] initialize = $value:path $(, $($rest:tt)*)?) => {
+        $crate::extension_entry!(@parse [$value] [$($u)?] [$($n)?] $($($rest)*)?);
+    };
+    (@parse [$($i:path)?] [$($u:path)?] [$($n:path)?] uninitialize = $value:path $(, $($rest:tt)*)?) => {
+        $crate::extension_entry!(@parse [$($i)?] [$value] [$($n)?] $($($rest)*)?);
+    };
+    (@parse [$($i:path)?] [$($u:path)?] [$($n:path)?] notify = $value:path $(, $($rest:tt)*)?) => {
+        $crate::extension_entry!(@parse [$($i)?] [$($u)?] [$value] $($($rest)*)?);
+    };
+    (@exports initialize = $initialize:expr, uninitialize = $uninitialize:expr $(, notify = $notify:path)?) => {
+        #[no_mangle]
+        pub unsafe extern "system" fn DebugExtensionInitialize(
+            version: *mut u32,
+            flags: *mut u32,
+        ) -> $crate::windows_core::HRESULT {
+            if version.is_null() || flags.is_null() {
+                return $crate::__private::E_INVALIDARG;
+            }
+            unsafe {
+                *version = 0x0001_0000;
+                *flags = 0;
+            }
+            match unsafe {
+                $crate::__private::initialize_extension($initialize, $uninitialize)
+            } {
+                Ok(()) => $crate::__private::S_OK,
+                Err(error) => {
+                    eprintln!("failed to initialize DbgModel extension: {error}");
+                    error.hresult()
+                }
+            }
+
+        }
+
+        #[no_mangle]
+        pub unsafe extern "system" fn DebugExtensionUninitialize() {
+            unsafe {
+                $crate::__private::uninitialize_extension($uninitialize);
+            }
+        }
+
+        #[no_mangle]
+        pub extern "system" fn DebugExtensionCanUnload() -> $crate::windows_core::HRESULT {
+            $crate::__private::extension_can_unload()
+        }
+
+        #[no_mangle]
+        pub extern "system" fn DebugExtensionUnload() {}
+
+        #[no_mangle]
+        pub unsafe extern "system" fn DebugExtensionNotify(notification: u32, argument: u64) {
+            $(
+                $notify(notification, argument);
+            )?
+        }
+    };
+    ($($options:tt)*) => {
+        $crate::extension_entry!(@parse [] [] [] $($options)*);
+    };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn foreign_thread_cannot_begin_teardown() {
+        let state = AtomicU8::new(EXTENSION_INITIALIZED);
+        let owner = Cell::new(Some(()));
+        std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    assert!(begin_teardown(&state, &Cell::<Option<()>>::new(None)).is_err());
+                    assert_eq!(state.load(Ordering::Acquire), EXTENSION_INITIALIZED);
+                })
+                .join()
+                .unwrap();
+        });
+        assert_eq!(begin_teardown(&state, &owner).unwrap(), Some(((), true)));
+    }
+
+    #[test]
+    fn clearing_a_slot_detaches_before_the_last_reference_drops() {
+        let slot = RegistrationSlot::new();
+        slot.set(Cell::new(true));
+        let retained = slot.get().unwrap();
+        assert!(slot.clear(|_| Err(Error::failed("busy"))).is_err());
+        assert!(slot.get().is_ok());
+        slot.clear(|registered| {
+            registered.set(false);
+            Ok(())
+        })
+        .unwrap();
+        assert!(!retained.get());
+        assert!(slot.get().is_err());
+    }
+}
