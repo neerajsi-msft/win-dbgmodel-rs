@@ -9,11 +9,6 @@ and provider declarations. The project is inspired by that MIT-licensed helper
 library and Microsoft's public WinDbg-Samples; it is an independent
 implementation.
 
-The workspace is under active development. It supports exploring debugger
-objects, looking up modules and symbols, creating typed objects, and adding
-properties and methods to debugger models. Providers can use closures or
-attribute macros, and can attach to existing models or native types.
-
 ## Quick start
 
 On Windows, build the [minimal extension](examples/hello/src/lib.rs) with
