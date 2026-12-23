@@ -29,8 +29,8 @@ impl provider::ModelMethod for FirstArgument {
 struct Accessor;
 
 impl provider::PropertyAccessor for Accessor {
-    fn get_value(&self, _: &ModelObject) -> windows_core::Result<ModelObject> {
-        Err(windows_core::Error::from_hresult(E_NOTIMPL))
+    fn get_value(&self, _: &ModelObject) -> ModelResult<ModelObject> {
+        Err(E_NOTIMPL.into())
     }
 
     fn set_value(&self, _: &ModelObject, _: &ModelObject) -> windows_core::Result<()> {

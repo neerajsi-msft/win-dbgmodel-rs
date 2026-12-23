@@ -116,6 +116,8 @@ pub trait Cursor {
 
     /// Projects each item with the host supplied to that step. The projection
     /// can keep its own state but cannot return a borrow of that host.
+    /// An `E_ABORT` from either the source or the projection ends the mapped
+    /// cursor after reporting the error once.
     ///
     /// ```
     /// use dbgmodel::{Cursor, Error, Host, Object};
@@ -138,7 +140,11 @@ pub trait Cursor {
         Self: Sized,
         F: FnMut(&Host, Self::Item) -> Result<V, Error>,
     {
-        MapWithHost { source: self, map }
+        MapWithHost {
+            source: self,
+            map,
+            aborted: false,
+        }
     }
 }
 
@@ -181,6 +187,7 @@ where
 struct MapWithHost<C, F> {
     source: C,
     map: F,
+    aborted: bool,
 }
 
 impl<C, F, V> Cursor for MapWithHost<C, F>
@@ -191,15 +198,21 @@ where
     type Item = V;
 
     fn advance(&mut self, host: &Host) -> Result<Option<V>, Error> {
-        self.source
-            .advance(host)?
-            .map(|item| (self.map)(host, item))
-            .transpose()
+        if self.aborted {
+            return Ok(None);
+        }
+        let result = self
+            .source
+            .advance(host)
+            .and_then(|item| item.map(|item| (self.map)(host, item)).transpose());
+        self.aborted = result.as_ref().is_err_and(Error::is_aborted);
+        result
     }
 }
 
 /// An owned debugger iterator created by [`Object::cursor`]. It yields values
-/// without indices or metadata and stops on exhaustion or a source error.
+/// without indices or metadata. Each active step checks for user interrupts.
+/// Exhaustion, interruption or a source error ends the traversal.
 pub struct ModelCursor {
     iterator: sys_concepts::ModelIterator,
     done: bool,
@@ -236,20 +249,23 @@ impl ModelCursor {
 
     fn next_item(
         &mut self,
-        _host: &Host,
+        host: &Host,
         dimensions: usize,
         metadata: bool,
     ) -> Result<Option<sys_concepts::IteratedItem>, Error> {
         if self.done {
             return Ok(None);
         }
-        let result = if metadata {
-            self.iterator.get_next_with_metadata(dimensions)
-        } else {
-            self.iterator.get_next(dimensions)
-        };
+        let result = host.check_interrupt().and_then(|()| {
+            let item = if metadata {
+                self.iterator.get_next_with_metadata(dimensions)
+            } else {
+                self.iterator.get_next(dimensions)
+            };
+            item.map_err(|error| Error::from_model("IModelIterator::GetNext failed", error))
+        });
         self.done = !matches!(result, Ok(Some(_)));
-        result.map_err(|error| Error::from_model("IModelIterator::GetNext failed", error))
+        result
     }
 }
 

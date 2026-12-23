@@ -106,9 +106,24 @@ box_tuple!(A 0, B 1, C 2, D 3, E 4, F 5, G 6, H 7);
 
 #[doc(hidden)]
 pub fn check_arity(arguments: &[Object], expected: usize, member: &str) -> Result<(), Error> {
-    if arguments.len() == expected {
+    check_arity_range(arguments, expected, expected, member)
+}
+
+#[doc(hidden)]
+pub fn check_arity_range(
+    arguments: &[Object],
+    required: usize,
+    total: usize,
+    member: &str,
+) -> Result<(), Error> {
+    if (required..=total).contains(&arguments.len()) {
         Ok(())
     } else {
+        let expected = if required == total {
+            required.to_string()
+        } else {
+            format!("{required} to {total}")
+        };
         Err(Error::new(
             E_INVALIDARG,
             format!(
@@ -131,4 +146,17 @@ pub fn unbox_argument<T: UnboxObject>(
             format!("{member} argument {index}: {}", error.message()),
         )
     })
+}
+
+#[doc(hidden)]
+pub fn unbox_optional_argument<T: UnboxObject>(
+    arguments: &[Object],
+    index: usize,
+    member: &str,
+) -> Result<Option<T>, Error> {
+    if index < arguments.len() {
+        unbox_argument::<Option<T>>(arguments, index, member)
+    } else {
+        Ok(None)
+    }
 }

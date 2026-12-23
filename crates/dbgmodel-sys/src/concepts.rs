@@ -13,8 +13,8 @@ use std::ffi::c_void;
 use widestring::U16CStr;
 use windows::Win32::System::Diagnostics::Debug::Extensions::{
     IComparableConcept, IDataModelConcept, IEquatableConcept, IIndexableConcept, IIterableConcept,
-    IKeyEnumerator, IKeyStore, IModelIterator, IModelMethod, IModelObject, IModelPropertyAccessor,
-    IRawEnumerator, IStringDisplayableConcept, SymbolKind,
+    IKeyEnumerator, IKeyStore, IModelIterator, IModelMethod, IModelObject, IRawEnumerator,
+    IStringDisplayableConcept, SymbolKind,
 };
 use windows_core::{
     interface, IUnknown, IUnknown_Vtbl, Interface, Ref, BSTR, GUID, HRESULT, PCWSTR,
@@ -27,6 +27,24 @@ use crate::host::HostTypeSignature;
 use crate::key_store::KeyStore;
 use crate::object::ModelObject;
 use crate::symbols::HostSymbolEnumerator;
+
+// The windows-rs projection folds GetValue's out parameter into Result,
+// losing the diagnostic object that DbgModel permits alongside a failure.
+#[interface("5a0c63d9-0526-42b8-960c-9516a3254c85")]
+pub(crate) unsafe trait IModelPropertyAccessor: IUnknown {
+    fn get_value(
+        &self,
+        key: PCWSTR,
+        context: Ref<IModelObject>,
+        value: *mut Option<IModelObject>,
+    ) -> HRESULT;
+    fn set_value(
+        &self,
+        key: PCWSTR,
+        context: Ref<IModelObject>,
+        value: Ref<IModelObject>,
+    ) -> HRESULT;
+}
 
 #[interface("1a9409f1-f0e0-4b48-9a4e-5783548fb57a")]
 pub(crate) unsafe trait IConstructableConcept: IUnknown {
@@ -584,14 +602,15 @@ pub struct PropertyAccessor(pub(crate) IModelPropertyAccessor);
 
 impl PropertyAccessor {
     /// Reads the property named `key` for `context`.
-    pub fn get_value(
-        &self,
-        key: &U16CStr,
-        context: &ModelObject,
-    ) -> windows_core::Result<ModelObject> {
-        // SAFETY: live receiver; `key` and `context` are borrowed for the call, and windows-rs
-        // adopts the AddRef'd [out] interface.
-        unsafe { self.0.GetValue(PCWSTR(key.as_ptr()), &context.0) }.map(ModelObject)
+    pub fn get_value(&self, key: &U16CStr, context: &ModelObject) -> ModelResult<ModelObject> {
+        let mut value = None;
+        // SAFETY: key and context outlive the call. The empty slot takes
+        // the owned interface on success or the diagnostic on failure.
+        let status = unsafe {
+            self.0
+                .get_value(PCWSTR(key.as_ptr()), &context.0, &mut value)
+        };
+        object_result(status.ok(), value)
     }
 
     /// Writes the property named `key` for `context`.
@@ -603,6 +622,6 @@ impl PropertyAccessor {
     ) -> windows_core::Result<()> {
         // SAFETY: live receiver; `key`, `context` and `value` are borrowed for the call, and the
         // callee takes any references it keeps.
-        unsafe { self.0.SetValue(PCWSTR(key.as_ptr()), &context.0, &value.0) }
+        unsafe { self.0.set_value(PCWSTR(key.as_ptr()), &context.0, &value.0) }.ok()
     }
 }

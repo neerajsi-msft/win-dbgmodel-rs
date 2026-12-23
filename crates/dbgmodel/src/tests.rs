@@ -6,8 +6,8 @@ use dbgmodel_sys::E_NOT_SET;
 use windows::Win32::Foundation::{E_ABORT, E_FAIL, E_ILLEGAL_METHOD_CALL, E_INVALIDARG};
 
 use crate::{
-    w, BoxObject, Cursor, Error, Host, Intrinsic, Metadata, Object, ObjectKind, ResultExt,
-    TypedInstanceModel, BSTR,
+    w, BoxObject, Cursor, Error, Host, Intrinsic, Metadata, MetadataExt, Object, ObjectKind,
+    PreferredFormat, ResultExt, TypedInstanceModel, BSTR,
 };
 
 fn with_host(test: impl FnOnce(&mut Host)) {
@@ -142,6 +142,65 @@ fn defining_a_key_is_distinct_from_assigning_it() {
 }
 
 #[test]
+fn optional_metadata_distinguishes_missing_preferences_from_explicit_values() {
+    with_host(|host| {
+        let store = Metadata::new(host, None).unwrap();
+        let view = store.with(host);
+        for metadata in [None, Some(view)] {
+            assert_eq!(metadata.preferred_format().unwrap(), None);
+            assert_eq!(metadata.try_get::<u64>("Limit").unwrap(), None);
+        }
+        assert!(view.get_key("Limit").is_err());
+
+        store
+            .set_key("Limit", &host.box_value(42u64).unwrap(), None)
+            .unwrap();
+        store
+            .set_key("PreferShow", &host.box_value(false).unwrap(), None)
+            .unwrap();
+        store
+            .set_key("PreferredFormat", &host.box_value(0u32).unwrap(), None)
+            .unwrap();
+        let inherited = Metadata::new(host, Some(&store)).unwrap();
+        let options = Some(inherited.with(host));
+        assert_eq!(options.try_get::<u64>("Limit").unwrap(), Some(42));
+        assert_eq!(options.prefer_show().unwrap(), Some(false));
+        assert_eq!(
+            options.preferred_format().unwrap(),
+            Some(PreferredFormat::None)
+        );
+
+        inherited
+            .set_key("PreferredFormat", &host.box_value(1234u32).unwrap(), None)
+            .unwrap();
+        assert_eq!(
+            options.preferred_format().unwrap(),
+            Some(PreferredFormat::Other(1234))
+        );
+        assert_eq!(
+            view.preferred_format().unwrap(),
+            Some(PreferredFormat::None)
+        );
+    });
+}
+
+#[test]
+fn optional_metadata_propagates_lookup_and_unboxing_errors() {
+    with_host(|host| {
+        let store = Metadata::new(host, None).unwrap();
+        store
+            .set_key("PreferredRadix", &host.box_value("invalid").unwrap(), None)
+            .unwrap();
+        let metadata = Some(store.with(host));
+        assert!(metadata.preferred_radix().is_err());
+        assert_eq!(
+            metadata.try_get::<u32>("bad\0key").unwrap_err().hresult(),
+            E_INVALIDARG
+        );
+    });
+}
+
+#[test]
 fn display_metadata_reaches_the_provider_for_each_call() {
     with_host(|host| {
         let mut model = TypedInstanceModel::<u64>::new(host).unwrap();
@@ -150,10 +209,10 @@ fn display_metadata_reaches_the_provider_for_each_call() {
                 let Some(store) = metadata else {
                     return Ok(format!("no metadata: {value}"));
                 };
-                let Some(radix) = store.try_get_key(host, "PreferredRadix")? else {
+                let Some(radix) = store.with(host).preferred_radix()? else {
                     return Ok(format!("no radix: {value}"));
                 };
-                match radix.unbox::<u32>()? {
+                match radix {
                     16 => Ok(format!("{value:#x}")),
                     10 => Ok(value.to_string()),
                     _ => Err(Error::failed("unexpected radix")),
@@ -223,7 +282,7 @@ fn error_values_propagate_interrupts_and_conversion_failures() {
 }
 
 #[test]
-fn optional_key_lookup_does_not_hide_unrelated_provider_errors() {
+fn property_failures_keep_diagnostics_even_for_optional_lookups() {
     with_host(|host| {
         let mut model = TypedInstanceModel::<()>::new(host).unwrap();
         model
@@ -232,15 +291,35 @@ fn optional_key_lookup_does_not_hide_unrelated_provider_errors() {
             })
             .unwrap();
         model
-            .add_read_only_property("Failure", |_, _, _| Err(Error::failed("getter failed")))
+            .add_read_only_property("Failure", |host, _, _| {
+                let detail = host.error_object(E_FAIL, "original diagnostic")?;
+                Err(Error::failed("getter failed").with_error_object(detail))
+            })
+            .unwrap();
+        model
+            .add_read_only_property("Interrupted", |_, _, _| Err(Error::aborted("stop")))
             .unwrap();
         let instance = model.create_instance(host, ()).unwrap();
         let view = instance.with(host);
-        assert!(view.try_get_key_value("Unset").unwrap().is_none());
-        match view.try_get_key_value("Failure") {
-            Err(error) => assert_eq!(error.hresult(), E_FAIL),
-            Ok(_) => panic!("expected a provider failure"),
+        assert!(view.try_get_key_value("Missing").unwrap().is_none());
+        for (name, code, message) in [
+            ("Unset", E_NOT_SET, "property unavailable"),
+            ("Failure", E_FAIL, "original diagnostic"),
+        ] {
+            for error in [
+                view.get_key(name).err().unwrap(),
+                view.get_key_with_metadata(name).err().unwrap(),
+                view.try_get_key_value(name).err().unwrap(),
+            ] {
+                assert_eq!(error.hresult(), code);
+                let detail = error.error_object().unwrap();
+                assert_eq!(detail.kind().unwrap(), ObjectKind::Error);
+                assert_eq!(detail.with(host).to_display_string(None).unwrap(), message);
+            }
         }
+        let interrupted = view.get_key("Interrupted").err().unwrap();
+        assert!(interrupted.is_aborted());
+        assert!(interrupted.error_object().is_none());
     });
 }
 
@@ -616,5 +695,112 @@ fn lazy_boxing_rejects_reentrant_reset_and_can_restart_after_failure() {
         assert!(iterator.get_next(0).unwrap().is_none());
         iterator.reset().unwrap();
         assert!(iterator.get_next(0).unwrap().is_some());
+    });
+}
+
+fn interrupt_on_poll(host: &mut Host, interrupt_at: usize) -> Rc<Cell<usize>> {
+    let polls = Rc::new(Cell::new(0));
+    let counter = Rc::clone(&polls);
+    host.set_interrupt_poll(move || {
+        counter.set(counter.get() + 1);
+        counter.get() == interrupt_at
+    });
+    polls
+}
+
+#[test]
+fn debugger_cursor_polls_once_per_active_step_not_per_projection() {
+    with_host(|host| {
+        let polls = interrupt_on_poll(host, 2);
+        let mut model = TypedInstanceModel::<()>::new(host).unwrap();
+        model
+            .add_iterable(|host, _, _| Ok(vec![host.box_value(1u64)?, host.box_value(2u64)?]))
+            .unwrap();
+        let instance = model.create_instance(host, ()).unwrap();
+        let mut cursor = instance
+            .cursor(host)
+            .unwrap()
+            .map_with_host(|_, item| item.unbox::<u64>())
+            .map_with_host(|_, value| Ok(value + 1));
+        assert_eq!(polls.get(), 0);
+        assert_eq!(cursor.advance(host).unwrap(), Some(2));
+        assert_eq!(cursor.advance(host).unwrap_err().hresult(), E_ABORT);
+        assert!(cursor.advance(host).unwrap().is_none());
+        assert_eq!(polls.get(), 2);
+    });
+}
+
+#[test]
+fn lazy_provider_interrupt_precedes_advancement_and_reset_restarts() {
+    with_host(|host| {
+        let polls = interrupt_on_poll(host, 1);
+        let advances = Rc::new(Cell::new(0));
+        let counter = Rc::clone(&advances);
+        let mut model = TypedInstanceModel::<()>::new(host).unwrap();
+        model
+            .add_lazy_iterable(move |_, _, _| {
+                let counter = Rc::clone(&counter);
+                Ok(std::iter::once(42u64).map_with_host(move |_, value| {
+                    counter.set(counter.get() + 1);
+                    Ok(value)
+                }))
+            })
+            .unwrap();
+        let instance = model.create_instance(host, ()).unwrap();
+        let iterator = raw_iterator(&instance);
+        assert_eq!(iterator.get_next(1).unwrap_err().code(), E_INVALIDARG);
+        let error = iterator.get_next(0).unwrap_err();
+        assert_eq!(error.code(), E_ABORT);
+        assert!(error.object.is_none());
+        assert!(iterator.get_next(0).unwrap().is_none());
+        assert_eq!(advances.get(), 0);
+        assert_eq!(polls.get(), 1);
+        iterator.reset().unwrap();
+        assert!(iterator.get_next(0).unwrap().is_some());
+        assert!(iterator.get_next(0).unwrap().is_none());
+        assert!(iterator.get_next(0).unwrap().is_none());
+        assert_eq!(advances.get(), 1);
+        assert_eq!(polls.get(), 3);
+    });
+}
+
+#[test]
+fn mapped_cursor_stops_on_source_or_projection_abort_only() {
+    with_host(|host| {
+        let mut source = [Err(Error::aborted("source")), Ok(2u64)]
+            .into_iter()
+            .map_with_host(|_, value| Ok(value));
+        assert!(source.advance(host).unwrap_err().is_aborted());
+        assert!(source.advance(host).unwrap().is_none());
+
+        let mut projection = (0..3u64).map_with_host(|_, value| match value {
+            0 => Err(Error::failed("recoverable")),
+            1 => Err(Error::aborted("projection")),
+            _ => Ok(value),
+        });
+        assert_eq!(projection.advance(host).unwrap_err().hresult(), E_FAIL);
+        assert!(projection.advance(host).unwrap_err().is_aborted());
+        assert!(projection.advance(host).unwrap().is_none());
+    });
+}
+
+#[test]
+fn debugger_iterator_preserves_underlying_provider_abort_once() {
+    with_host(|host| {
+        let polls = interrupt_on_poll(host, 3);
+        let mut model = TypedInstanceModel::<()>::new(host).unwrap();
+        model
+            .add_lazy_iterable(|_, _, _| {
+                Ok([Err(Error::aborted("underlying")), Ok(1u64)].into_iter())
+            })
+            .unwrap();
+        let instance = model.create_instance(host, ()).unwrap();
+        let mut iter = instance.with(host).iter().unwrap();
+        let error = iter.next().unwrap().err().unwrap();
+        assert!(error.is_aborted());
+        assert!(error.error_object().is_none());
+        assert!(iter.next().is_none());
+        // One poll each at the debugger cursor and lazy provider boundaries.
+        assert_eq!(polls.get(), 2);
     });
 }

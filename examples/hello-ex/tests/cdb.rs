@@ -168,13 +168,17 @@ fn loads_extension_and_evaluates_model_members() {
     for (method, help) in [
         (
             "Add",
-            "[Adds two unsigned integers and reports an error on overflow.]",
+            "[Add(Left, Right) - Adds two unsigned integers and reports an error on overflow.]",
         ),
-        ("Double", "[Doubles the stored value and returns it.]"),
+        (
+            "Double",
+            "[Double() - Doubles the stored value and returns it.]",
+        ),
         (
             "Scaled",
-            "[Returns the value multiplied by the given factor.]",
+            "[Scaled(Factor) - Returns the value multiplied by the given factor.]",
         ),
+        ("Greet", "[Greet()]"),
     ] {
         assert!(
             output.lines().any(|line| {

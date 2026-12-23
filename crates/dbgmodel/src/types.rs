@@ -43,6 +43,34 @@ macro_rules! raw_enum {
 }
 
 raw_enum! {
+    /// DbgModel's preferred display format for a value.
+    PreferredFormat: PreferredFormat {
+        None = FormatNone,
+        SingleCharacter = FormatSingleCharacter,
+        QuotedString = FormatQuotedString,
+        String = FormatString,
+        QuotedUnicodeString = FormatQuotedUnicodeString,
+        UnicodeString = FormatUnicodeString,
+        QuotedUtf8String = FormatQuotedUTF8String,
+        Utf8String = FormatUTF8String,
+        BstrString = FormatBSTRString,
+        QuotedHString = FormatQuotedHString,
+        HString = FormatHString,
+        Raw = FormatRaw,
+        EnumNameOnly = FormatEnumNameOnly,
+        EscapedStringWithQuote = FormatEscapedStringWithQuote,
+        Utf32String = FormatUTF32String,
+        QuotedUtf32String = FormatQuotedUTF32String,
+    }
+}
+
+impl crate::UnboxObject for PreferredFormat {
+    fn unbox_object(object: &crate::Object) -> Result<Self, crate::Error> {
+        Ok(Self::from_raw(raw::PreferredFormat(object.unbox()?)))
+    }
+}
+
+raw_enum! {
     /// The kind of a DbgModel object.
     ObjectKind: ModelObjectKind {
         /// A property accessor.

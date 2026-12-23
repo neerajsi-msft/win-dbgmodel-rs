@@ -19,6 +19,42 @@
 //! mutable state. A typed instance's `&self` is instead its own backing
 //! value. Return that value directly to box it with its [`InstanceModel`].
 //!
+//! # Instance fields
+//!
+//! Derive [`DbgModel`] on the backing struct and put `#[instance_model]` on
+//! one inherent impl. Only `#[dbgmodel_property]` fields are exposed. A
+//! projected field and a computed member cannot share a debugger name:
+//!
+//! ```compile_fail,E0080
+//! #[derive(dbgmodel::DbgModel)]
+//! struct Row {
+//!     #[dbgmodel_property]
+//!     item_count: u64,
+//! }
+//!
+//! #[dbgmodel::instance_model(manual)]
+//! impl Row {
+//!     #[dbgmodel::method(name = "ItemCount")]
+//!     fn count(&self) -> u64 { self.item_count }
+//! }
+//! ```
+//!
+//! # Method arguments
+//!
+//! In a `#[dbgmodel::method]`, an omitted `Option<T>` parameter and an
+//! explicit "no value" object both become `None`. Optional parameters
+//! must follow all required parameters:
+//!
+//! ```compile_fail
+//! struct Methods;
+//!
+//! #[dbgmodel::extend("Debugger.Models.Process", manual)]
+//! impl Methods {
+//!     #[dbgmodel::method]
+//!     fn find(search_path: Option<String>, name: String) {}
+//! }
+//! ```
+//!
 //! # `Object` and `ObjectRef`
 //!
 //! [`Object`] is an owned, storable handle. Without a host it only offers
@@ -102,6 +138,7 @@
 //! A `&mut self` member of an `#[instance_model]` cannot ask for the host:
 //!
 //! ```compile_fail
+//! #[derive(dbgmodel::DbgModel)]
 //! struct Counter(u64);
 //!
 //! #[dbgmodel::instance_model]
@@ -117,6 +154,7 @@
 //! nor for a host-bound [`ObjectRef`] context:
 //!
 //! ```compile_fail
+//! #[derive(dbgmodel::DbgModel)]
 //! struct Counter(u64);
 //!
 //! #[dbgmodel::instance_model]
@@ -169,7 +207,7 @@ pub use context::HostContext;
 pub use dbgmodel_macros::{
     comparable, constructor, deconstructor, display, equatable, extend, function_alias, indexer,
     instance_model, iterable, lazy_iterable, method, models, property, type_extension, type_model,
-    Extension,
+    DbgModel, Extension,
 };
 pub use dbgmodel_sys::engine::{PdbIdentity, TargetKind};
 pub use dbgmodel_sys::{can_unload, ProviderObjectGuard};
@@ -177,7 +215,7 @@ pub use error::{Error, ResultExt};
 pub use extension::{__private, Extension};
 pub use host::Host;
 pub use intrinsic::Intrinsic;
-pub use metadata::Metadata;
+pub use metadata::{Metadata, MetadataExt, MetadataRef};
 pub use name::Name;
 pub use object::{
     Cursor, IteratedObject, Key, KeyEnumerator, ModelCursor, ModelIterator, Object, ObjectRef,
@@ -188,7 +226,7 @@ pub use symbols::{
 };
 pub use types::{
     ArrayDimension, CallingConventionKind, IntrinsicKind, LanguageKind, Location, LocationKind,
-    ObjectKind, PointerKind, RawSearchFlags, SymbolKind, TypeKind, VarArgsKind,
+    ObjectKind, PointerKind, PreferredFormat, RawSearchFlags, SymbolKind, TypeKind, VarArgsKind,
 };
 pub use widestring::{u16cstr as w, U16CStr, U16CString};
 pub use windows::Win32::System::Variant::VARENUM as VariantType;

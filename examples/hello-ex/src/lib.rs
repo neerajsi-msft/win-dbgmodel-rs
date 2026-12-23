@@ -8,7 +8,7 @@
 
 use std::cmp::Ordering;
 
-use dbgmodel::{Error, Host, Metadata, ModelCell, Object, ObjectRef};
+use dbgmodel::{Error, Host, MetadataExt, MetadataRef, ModelCell, Object, ObjectRef};
 
 #[derive(dbgmodel::Extension)]
 #[dbgmodel(models(points, process, type_registration_examples), initialize = HelloModel::new)]
@@ -27,7 +27,9 @@ mod points {
     /// Read-only members borrow `&self` and may call the engine. Mutating members
     /// borrow `&mut self`, cannot take a host or `ObjectRef`, and return Rust values
     /// that are boxed after the exclusive borrow ends.
+    #[derive(dbgmodel::DbgModel)]
     pub(super) struct SamplePoint {
+        #[dbgmodel_property]
         value: u64,
     }
 
@@ -45,20 +47,11 @@ mod points {
             (self.value,)
         }
 
-        #[dbgmodel::property]
-        fn value(&self) -> u64 {
-            self.value
-        }
-
         /// `dx @$curprocess.TypedPoint,x` requests hexadecimal formatting.
         #[dbgmodel::display]
-        fn display(&self, host: &Host, metadata: Option<&Metadata>) -> Result<String, Error> {
-            let radix = match metadata {
-                Some(store) => store.try_get_key(host, "PreferredRadix")?,
-                None => None,
-            };
+        fn display(&self, metadata: Option<MetadataRef<'_>>) -> Result<String, Error> {
             let value = self.value;
-            Ok(match radix.map(|r| r.unbox::<u32>()).transpose()? {
+            Ok(match metadata.preferred_radix()? {
                 Some(16) => format!("SamplePoint({value:#x})"),
                 Some(8) => format!("SamplePoint({value:#o})"),
                 _ => format!("SamplePoint({value})"),
@@ -174,7 +167,7 @@ mod points {
             assert_eq!(point.double().unwrap(), u64::MAX - 1);
             assert!(point.values().is_err());
             assert!(point.double().is_err());
-            assert_eq!(point.value(), u64::MAX - 1);
+            assert_eq!(point.value, u64::MAX - 1);
         }
     }
 }

@@ -8,7 +8,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use dbgmodel::unchecked::sys::manager::DataModelManager;
-use dbgmodel::unchecked::sys::{bstr_from_str, provider, Intrinsic, ModelObject};
+use dbgmodel::unchecked::sys::{bstr_from_str, provider, Intrinsic, ModelObject, ModelResult};
 use dbgmodel::unchecked::windows::Win32::Foundation::E_NOTIMPL;
 use dbgmodel::unchecked::{self};
 use dbgmodel::{Error, Host};
@@ -51,11 +51,12 @@ struct HelloProperty {
 }
 
 impl provider::PropertyAccessor for HelloProperty {
-    fn get_value(&self, _context: &ModelObject) -> dbgmodel::windows_core::Result<ModelObject> {
+    fn get_value(&self, _context: &ModelObject) -> ModelResult<ModelObject> {
         self.manager
             .intrinsic_object(Intrinsic::String(bstr_from_str(
                 "Hello from raw DbgModel COM",
             )?))
+            .map_err(Into::into)
     }
 
     fn set_value(

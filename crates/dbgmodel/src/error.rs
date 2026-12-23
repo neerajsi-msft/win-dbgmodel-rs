@@ -29,9 +29,9 @@ impl<T: BoxObject> ResultExt for Result<T, Error> {
 impl Host {
     /// Boxes a successful result or returns a DbgModel error object as a value.
     ///
-    /// Use this in a property getter when `dx` should still display the other
-    /// properties of the parent. Unlike propagating the error with `?`, this
-    /// lets the getter succeed with an [`ObjectKind::Error`] value.
+    /// Use this when the operation should succeed with an [`ObjectKind::Error`]
+    /// value. Ordinary property failures already display inline in `dx` and
+    /// preserve the failing HRESULT for callers.
     ///
     /// Reuses an attached error object when available. Interrupts (`E_ABORT`)
     /// and failures while boxing or creating the error object still propagate.
@@ -40,7 +40,7 @@ impl Host {
     pub fn or_error_object<T: BoxObject>(&self, result: Result<T, Error>) -> Result<Object, Error> {
         match result {
             Ok(value) => self.box_value(value),
-            Err(error) if error.hresult == E_ABORT => Err(error),
+            Err(error) if error.is_aborted() => Err(error),
             Err(error) => {
                 if let Some(object) = error.object {
                     if object.kind()? == ObjectKind::Error {
@@ -55,8 +55,9 @@ impl Host {
 
 /// An error returned by a DbgModel operation.
 ///
-/// Provider methods report the message to the debugger as a DbgModel error
-/// object unless one was supplied with [`Self::with_error_object`].
+/// Provider methods and property getters report the message as a DbgModel
+/// error object unless one was supplied with [`Self::with_error_object`].
+/// Cancellation propagates without creating a diagnostic.
 pub struct Error {
     hresult: HRESULT,
     message: String,
@@ -67,6 +68,11 @@ impl Error {
     /// Reports cancellation to the debugger with `E_ABORT`.
     pub fn aborted(message: impl Into<String>) -> Self {
         Self::new(E_ABORT, message)
+    }
+
+    /// Whether this failure signals debugger cancellation (`E_ABORT`).
+    pub fn is_aborted(&self) -> bool {
+        self.hresult == E_ABORT
     }
 
     /// Creates a general failure with a descriptive message.
@@ -131,12 +137,12 @@ impl Error {
         if self.hresult == E_BOUNDS {
             self.hresult = E_FAIL;
         }
-        self.into_method_error(host)
+        self.into_provider_error(host)
     }
 
-    /// Attaches the message to a method failure if no error object was supplied.
-    pub(crate) fn into_method_error(mut self, host: &Host) -> dbgmodel_sys::ModelError {
-        if self.object.is_none() {
+    /// Attaches a diagnostic to a provider failure unless the user interrupted it.
+    pub(crate) fn into_provider_error(mut self, host: &Host) -> dbgmodel_sys::ModelError {
+        if !self.is_aborted() && self.object.is_none() {
             match host.error_object(self.hresult, &self.message) {
                 Ok(object) => self.object = Some(object),
                 Err(creation_error) => {

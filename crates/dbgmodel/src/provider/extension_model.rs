@@ -38,11 +38,11 @@ struct ClosurePropertyAccessor {
 }
 
 impl sys_provider::PropertyAccessor for ClosurePropertyAccessor {
-    fn get_value(&self, context: &ModelObject) -> windows_core::Result<ModelObject> {
+    fn get_value(&self, context: &ModelObject) -> ModelResult<ModelObject> {
         let mut host = Host::new(&self.session);
         (self.getter)(&mut host, Object::from_sys_ref(context))
             .map(Object::into_sys)
-            .map_err(|error| error.as_windows_error())
+            .map_err(|error| error.into_provider_error(&host))
     }
 
     fn set_value(&self, context: &ModelObject, value: &ModelObject) -> windows_core::Result<()> {
@@ -81,7 +81,7 @@ fn invoke(
     let mut host = Host::new(session);
     callback(&mut host, Object::from_sys_slice(arguments))
         .map(Object::into_sys)
-        .map_err(|error| error.into_method_error(&host))
+        .map_err(|error| error.into_provider_error(&host))
 }
 
 impl Host {

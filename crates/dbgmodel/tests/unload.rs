@@ -26,6 +26,7 @@ impl Drop for State {
 mod members {
     use super::State;
 
+    #[derive(dbgmodel::DbgModel)]
     struct Row;
 
     #[dbgmodel::instance_model(name = "Rust.DbgModel.UnloadTest")]
@@ -137,6 +138,7 @@ fn retained_accessor_rejects_reads_and_writes_after_state_drops() {
             let read = accessor.get_value(key, context).unwrap_err();
             let write = accessor.set_value(key, context, value).unwrap_err();
             assert_eq!(read.code(), E_FAIL);
+            assert!(read.object.is_some());
             assert_eq!(write.code(), E_FAIL);
         },
     );

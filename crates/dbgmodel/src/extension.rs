@@ -227,11 +227,21 @@ pub(crate) fn extension_can_unload() -> windows_core::HRESULT {
 
 #[doc(hidden)]
 pub mod __private {
+    #[diagnostic::on_unimplemented(
+        message = "`{Self}` needs `#[derive(dbgmodel::DbgModel)]` to use `#[dbgmodel::instance_model]`"
+    )]
+    pub trait DbgModelFields: Sized + 'static {
+        const NAMES: &'static [&'static str];
+        fn register_fields(model: &mut crate::TypedInstanceModel<Self>)
+            -> Result<(), crate::Error>;
+    }
+
     pub use super::{cleanup, RegisteredModule, RegistrationSlot};
     #[cfg(feature = "linkme")]
     pub use super::{register_models, unregister_models, ModelEntry, MODELS};
     pub use crate::macro_support::{
-        check_arity, unbox_argument, BoxValues, DisplayValue, IntoComparison, IntoDisplayBstr,
+        check_arity, check_arity_range, unbox_argument, unbox_optional_argument, BoxValues,
+        DisplayValue, IntoComparison, IntoDisplayBstr,
     };
     #[cfg(feature = "linkme")]
     pub use linkme;

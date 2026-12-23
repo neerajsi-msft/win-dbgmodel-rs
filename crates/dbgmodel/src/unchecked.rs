@@ -18,7 +18,7 @@ pub use windows;
 use crate::{
     BaseClass, CallingConventionKind, Constant, Error, Field, Host, HostContext, IntrinsicKind,
     LanguageKind, Location, LocationKind, Metadata, Module, Object, ObjectKind, PointerKind,
-    Symbol, SymbolKind, Type, TypeKind, TypeSignature, VarArgsKind,
+    PreferredFormat, Symbol, SymbolKind, Type, TypeKind, TypeSignature, VarArgsKind,
 };
 
 /// Runs `f` with a host token for DbgModel interfaces acquired by the caller.
@@ -132,6 +132,7 @@ macro_rules! value_interop {
 value_interop!(
     Location => Location,
     ObjectKind => ModelObjectKind,
+    PreferredFormat => PreferredFormat,
     SymbolKind => SymbolKind,
     TypeKind => TypeKind,
     PointerKind => PointerKind,

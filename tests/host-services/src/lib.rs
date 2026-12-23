@@ -13,7 +13,11 @@ mod session {
     use super::Probe;
     use dbgmodel::{Cursor, Error, Host, HostContext, Object, ObjectRef, ResultExt};
 
-    struct Report;
+    #[derive(dbgmodel::DbgModel)]
+    struct Report {
+        #[dbgmodel_property]
+        count: u64,
+    }
 
     #[dbgmodel::instance_model]
     impl Report {
@@ -23,11 +27,28 @@ mod session {
         }
 
         #[dbgmodel::property]
-        fn count(&self) -> u64 {
-            42
+        fn unavailable(&self) -> Result<u64, Error> {
+            Err(Error::failed("getter failed"))
+        }
+
+        /// Shows the supplied options.
+        #[dbgmodel::method(name = "Index")]
+        fn index_report(
+            &self,
+            _host: &Host,
+            _context: ObjectRef<'_>,
+            force: Option<bool>,
+            path: Option<String>,
+        ) -> String {
+            format!(
+                "{}:{}",
+                force.unwrap_or(false),
+                path.as_deref().unwrap_or("default")
+            )
         }
     }
 
+    #[derive(dbgmodel::DbgModel)]
     struct ThreadIds(Object);
 
     #[dbgmodel::instance_model]
@@ -45,7 +66,7 @@ mod session {
     impl Probe {
         #[dbgmodel::property]
         fn report() -> Report {
-            Report
+            Report { count: 42 }
         }
 
         #[dbgmodel::property]
@@ -125,9 +146,7 @@ mod session {
 
         #[dbgmodel::function_alias("rust_host_probe")]
         fn probe(&self, host: &Host, args: &[Object]) -> Result<u64, Error> {
-            if host.poll_user_interrupt()? {
-                return Err(Error::aborted("interrupted"));
-            }
+            host.check_interrupt()?;
             self.calls.set(self.calls.get() + 1);
             host.output("literal 100% %s %p <b>text</b>\nsecond line \u{03bb}\n")?;
             Ok(args.len() as u64)

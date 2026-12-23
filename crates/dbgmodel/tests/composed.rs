@@ -16,6 +16,7 @@ impl Drop for State {
 
 #[dbgmodel::models]
 mod first {
+    #[derive(dbgmodel::DbgModel)]
     pub(super) struct Row;
 
     #[dbgmodel::instance_model]
@@ -36,6 +37,7 @@ mod first {
 
 #[dbgmodel::models]
 mod failing {
+    #[derive(dbgmodel::DbgModel)]
     struct Invalid;
 
     #[dbgmodel::instance_model(name = "")]

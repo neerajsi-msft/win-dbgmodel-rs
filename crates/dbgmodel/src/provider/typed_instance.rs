@@ -133,8 +133,8 @@ impl sys_provider::IterableConcept for TypedIterableConcept {
 }
 
 impl<I> LazyModelIterator<I> {
-    // Keep this guard across traversal, boxing and restart: each can re-enter the
-    // same COM iterator, which must not advance or replace an in-flight cursor.
+    // Polling, traversal, boxing and restart can re-enter the same COM iterator.
+    // Keep this guard so they cannot advance or replace an in-flight cursor.
     fn cursor(&self) -> windows_core::Result<RefMut<'_, Option<I>>> {
         self.cursor
             .try_borrow_mut()
@@ -160,10 +160,14 @@ where
             return Err(E_INVALIDARG.into());
         }
         let mut cursor = self.cursor()?;
+        let Some(source) = cursor.as_mut() else {
+            return Ok(None);
+        };
         let host = Host::new(&self.session);
-        let Some(item) = cursor
-            .as_mut()
-            .and_then(|source| source.advance(&host).transpose())
+        let Some(item) = host
+            .check_interrupt()
+            .and_then(|()| source.advance(&host))
+            .transpose()
         else {
             *cursor = None;
             return Ok(None);
@@ -571,15 +575,27 @@ impl<T: 'static> TypedInstanceModel<T> {
         A: UnboxArguments + 'static,
         R: BoxObject + 'static,
     {
-        let model_id = self.context.model_id;
         let member = member.into();
         let name = member.name.to_owned();
+        self.add_method_with_decoder(member, move |args| A::unbox_arguments(args, &name), method)
+    }
+
+    // Generated methods know which trailing parameters may be omitted.
+    // Run their decoder before taking the exclusive borrow, just like `add_method`.
+    #[doc(hidden)]
+    pub fn add_method_with_decoder<'a, A, R: BoxObject + 'static>(
+        &mut self,
+        member: impl Into<Member<'a>>,
+        decode: impl Fn(&[Object]) -> Result<A, Error> + 'static,
+        method: impl Fn(&Object, &mut T, A) -> Result<R, Error> + 'static,
+    ) -> Result<(), Error> {
+        let model_id = self.context.model_id;
         add_method_to_model(
             &self.host(),
             &self.context.model,
-            member,
+            member.into(),
             move |host, instance, arguments| {
-                let arguments = A::unbox_arguments(arguments, &name)?;
+                let arguments = decode(arguments)?;
                 let result = write(host, instance, model_id, |data| {
                     method(instance, data, arguments)
                 })?;
@@ -640,9 +656,10 @@ impl<T: 'static> TypedInstanceModel<T> {
     /// [`Cursor`] must own its state: it cannot borrow the data or host.
     /// Return an ordinary iterator of `V` or `Result<V, Error>`, or use
     /// [`Cursor::map_with_host`] to access the engine on each `GetNext`.
-    /// Exhaustion, traversal errors and boxing errors end the traversal until
-    /// reset. Item errors with `E_BOUNDS` are reported as `E_FAIL` because
-    /// DbgModel reserves `E_BOUNDS` for exhaustion.
+    /// The provider checks for a user interrupt before each active step.
+    /// Interruption, exhaustion, traversal errors and boxing errors end the
+    /// traversal until reset. Item errors with `E_BOUNDS` are reported as
+    /// `E_FAIL` because DbgModel reserves `E_BOUNDS` for exhaustion.
     ///
     /// ```
     /// # fn register(model: &mut dbgmodel::TypedInstanceModel<u64>) -> Result<(), dbgmodel::Error> {

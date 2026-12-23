@@ -55,6 +55,12 @@ fn host_services_in_live_and_dump_sessions() {
         &[
             "dx @$cursession.TargetKind",
             "dx @$cursession.DumpPath()",
+            "dx -h -v @$cursession.Report",
+            "dx @$cursession.Report.Index()",
+            "dx @$cursession.Report.Index(true)",
+            "dx @$cursession.Report.Index(true, \"test\")",
+            "dx @$cursession.Report.Index(true, \"test\", 0)",
+            "dx @$cursession.Report.Index(true, @$cursession)",
             ".echo CHECK_REPORT",
             "dx -r1 @$cursession.Report",
             ".echo NATIVE_THREADS",
@@ -90,12 +96,30 @@ fn host_services_in_live_and_dump_sessions() {
         ],
         &[],
     );
+    assert!(
+        live.lines().any(|line| {
+            line.split_whitespace().next() == Some("Index")
+                && line
+                    .trim_end()
+                    .ends_with("[Index([Force], [Path]) - Shows the supplied options.]")
+        }),
+        "{live}"
+    );
+    assert!(
+        live.contains("Error: Index expects 0 to 2 argument(s) but received 3"),
+        "{live}"
+    );
+    assert!(live.contains("Error: Index argument 1:"), "{live}");
     let report = between(&live, "CHECK_REPORT", "NATIVE_THREADS");
     assert!(
         results(report, "Detail").any(|value| value.contains("detail unavailable")),
         "{report}"
     );
     assert_eq!(results(report, "Count").next(), Some("0x2a"), "{report}");
+    assert!(
+        results(report, "Unavailable").any(|value| value.contains("getter failed")),
+        "{report}"
+    );
     let mut native = between(&live, "NATIVE_THREADS", "WALK_THREADS")
         .lines()
         .filter_map(|line| line.split_once("Id: "))
@@ -124,6 +148,9 @@ fn host_services_in_live_and_dump_sessions() {
     for (expression, expected) in [
         ("@$cursession.TargetKind", "Live"),
         ("@$cursession.DumpPath()", "none"),
+        ("@$cursession.Report.Index()", "false:default"),
+        ("@$cursession.Report.Index(true)", "true:default"),
+        ("@$cursession.Report.Index(true, \"test\")", "true:test"),
         (
             "@$cursession.ThreadIds.SequenceEqual(@$curprocess.Threads.Select(t => t.Id))",
             "true",

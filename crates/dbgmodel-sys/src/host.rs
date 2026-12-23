@@ -15,17 +15,31 @@ use crate::symbols::{HostModule, HostSymbolEnumerator, HostType};
 /// An owned `IDebugHost` reference.
 ///
 /// Host services (`IDebugHostSymbols`, `IDebugHostEvaluator`,
-/// `IDebugHostExtensibility`) are separate interfaces on the same object; each
-/// method queries for the one it needs, holds it for the call, and releases it.
+/// `IDebugHostExtensibility`) are separate interfaces on the same object.
+/// Retain the result of [`Self::status`] when polling for interrupts repeatedly.
 #[derive(Clone, Debug)]
 pub struct DebugHost(pub(crate) IDebugHost);
 
-impl DebugHost {
+/// An owned `IDebugHostStatus` reference.
+pub struct DebugHostStatus(IDebugHostStatus);
+
+impl DebugHostStatus {
     /// Checks for a user interrupt on the calling debugger thread.
     pub fn poll_user_interrupt(&self) -> windows_core::Result<bool> {
-        let status: IDebugHostStatus = self.0.cast()?;
         // SAFETY: live receiver; the wrapper supplies the boolean out parameter.
-        unsafe { status.PollUserInterrupt() }
+        unsafe { self.0.PollUserInterrupt() }
+    }
+}
+
+impl DebugHost {
+    /// Queries the host's status service.
+    pub fn status(&self) -> windows_core::Result<DebugHostStatus> {
+        self.0.cast().map(DebugHostStatus)
+    }
+
+    /// Checks for a user interrupt on the calling debugger thread.
+    pub fn poll_user_interrupt(&self) -> windows_core::Result<bool> {
+        self.status()?.poll_user_interrupt()
     }
 
     /// Returns the host's current context (session, process, and thread).

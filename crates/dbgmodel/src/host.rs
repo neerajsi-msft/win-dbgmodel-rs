@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use dbgmodel_sys::concepts::{DataModelConcept, ModelMethod, PropertyAccessor};
-use dbgmodel_sys::host::DebugHost;
+use dbgmodel_sys::host::{DebugHost, DebugHostStatus};
 use dbgmodel_sys::manager::{self as sys_manager, DataModelManager};
 use dbgmodel_sys::{Intrinsic as SysIntrinsic, ModelErrorKind};
 
@@ -20,18 +20,26 @@ use crate::{
 pub(crate) struct Session {
     manager: DataModelManager,
     debug_host: DebugHost,
+    status: windows_core::Result<DebugHostStatus>,
+    #[cfg(test)]
+    interrupt_poll: Option<Box<dyn Fn() -> bool>>,
 }
 
 impl Session {
+    fn new(manager: DataModelManager, debug_host: DebugHost) -> Rc<Self> {
+        Rc::new(Self {
+            manager,
+            status: debug_host.status(),
+            debug_host,
+            #[cfg(test)]
+            interrupt_poll: None,
+        })
+    }
+
     /// Acquires DbgModel interfaces from the current DbgEng process.
     pub(crate) fn acquire() -> Result<Rc<Self>, Error> {
         sys_manager::acquire_data_model()
-            .map(|(manager, debug_host)| {
-                Rc::new(Self {
-                    manager,
-                    debug_host,
-                })
-            })
+            .map(|(manager, debug_host)| Self::new(manager, debug_host))
             .map_err(|error| Error::from_windows("acquiring the DbgModel host failed", error))
     }
 }
@@ -82,10 +90,7 @@ impl Host {
         f: impl FnOnce(&mut Host) -> R,
     ) -> R {
         f(&mut Host {
-            session: Rc::new(Session {
-                manager,
-                debug_host,
-            }),
+            session: Session::new(manager, debug_host),
         })
     }
 
@@ -153,9 +158,31 @@ impl Host {
     /// Checks for a user interrupt on the callback thread. After cleanup,
     /// a cancelled operation can return [`Error::aborted`].
     pub fn poll_user_interrupt(&self) -> Result<bool, Error> {
-        self.debug_host().poll_user_interrupt().map_err(|error| {
-            Error::from_windows("IDebugHostStatus::PollUserInterrupt failed", error)
-        })
+        #[cfg(test)]
+        if let Some(poll) = &self.session.interrupt_poll {
+            return Ok(poll());
+        }
+        self.session
+            .status
+            .as_ref()
+            .map_err(Clone::clone)
+            .and_then(DebugHostStatus::poll_user_interrupt)
+            .map_err(|error| {
+                Error::from_windows("IDebugHostStatus::PollUserInterrupt failed", error)
+            })
+    }
+
+    /// Returns `E_ABORT` if the user interrupted the current operation.
+    pub fn check_interrupt(&self) -> Result<(), Error> {
+        if self.poll_user_interrupt()? {
+            return Err(Error::aborted("interrupted by user"));
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_interrupt_poll(&mut self, poll: impl Fn() -> bool + 'static) {
+        Rc::get_mut(&mut self.session).unwrap().interrupt_poll = Some(Box::new(poll));
     }
 
     /// Finds a module in the current debugger context.

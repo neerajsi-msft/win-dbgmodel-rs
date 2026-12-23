@@ -41,14 +41,14 @@ use windows::Win32::System::Diagnostics::Debug::Extensions::{
     IDebugHostSymbolEnumerator, IDebugHostTypeSignature, IEquatableConcept, IEquatableConcept_Impl,
     IIndexableConcept, IIndexableConcept_Impl, IIterableConcept, IIterableConcept_Impl, IKeyStore,
     IModelIterator, IModelIterator_Impl, IModelMethod, IModelMethod_Impl, IModelObject,
-    IModelPropertyAccessor, IModelPropertyAccessor_Impl, IStringDisplayableConcept,
-    IStringDisplayableConcept_Impl,
+    IStringDisplayableConcept, IStringDisplayableConcept_Impl,
 };
 use windows_core::{implement, ComObject, OutRef, Ref, BSTR, HRESULT, PCWSTR};
 
 use crate::concepts::{
     self, IConstructableConcept, IConstructableConcept_Impl, IDeconstructableConcept,
-    IDeconstructableConcept_Impl, IteratedItem,
+    IDeconstructableConcept_Impl, IModelPropertyAccessor, IModelPropertyAccessor_Impl,
+    IteratedItem,
 };
 use crate::error::{invalid_argument, ModelErrorKind, ModelResult};
 use crate::host::HostTypeSignature;
@@ -79,7 +79,8 @@ pub trait DataModelConcept: 'static {
 /// Implements `IModelPropertyAccessor` for a property key.
 pub trait PropertyAccessor: 'static {
     /// Returns the property's value for `context`.
-    fn get_value(&self, context: &ModelObject) -> windows_core::Result<ModelObject>;
+    /// A failure may supply a diagnostic object alongside the HRESULT.
+    fn get_value(&self, context: &ModelObject) -> ModelResult<ModelObject>;
     /// Sets the property's value for `context`.
     fn set_value(&self, context: &ModelObject, value: &ModelObject) -> windows_core::Result<()>;
 }
@@ -320,26 +321,38 @@ pub fn property_accessor_object(
 }
 
 impl IModelPropertyAccessor_Impl for PropertyAccessorObject_Impl {
-    fn GetValue(
+    unsafe fn get_value(
         &self,
-        _key: &PCWSTR,
+        _key: PCWSTR,
         context: Ref<IModelObject>,
-    ) -> windows_core::Result<IModelObject> {
-        self.inner
-            .get()?
-            .get_value(object(&context)?)
-            .map(|value| value.0)
+        value: *mut Option<IModelObject>,
+    ) -> HRESULT {
+        if value.is_null() {
+            return E_POINTER;
+        }
+        let outcome = (|| self.inner.get()?.get_value(object(&context)?))();
+        let (result, status) = match outcome {
+            Ok(object) => (Some(object), S_OK),
+            Err(error) => (error.object, error.error.code()),
+        };
+        // SAFETY: GetValue supplies a writable, potentially uninitialized
+        // slot. Transfer the owned reference without reading the old slot.
+        unsafe { value.write(result.map(|object| object.0)) };
+        status
     }
 
-    fn SetValue(
+    unsafe fn set_value(
         &self,
-        _key: &PCWSTR,
+        _key: PCWSTR,
         context: Ref<IModelObject>,
         value: Ref<IModelObject>,
-    ) -> windows_core::Result<()> {
-        self.inner
-            .get()?
-            .set_value(object(&context)?, object(&value)?)
+    ) -> HRESULT {
+        (|| {
+            self.inner
+                .get()?
+                .set_value(object(&context)?, object(&value)?)
+        })()
+        .into()
     }
 }
 

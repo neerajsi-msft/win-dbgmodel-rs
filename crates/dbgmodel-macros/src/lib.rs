@@ -6,10 +6,27 @@ use quote::quote;
 use syn::punctuated::Punctuated;
 use syn::{
     parse_macro_input, parse_quote, Attribute, Expr, FnArg, Ident, ImplItem, ImplItemFn, ItemImpl,
-    Lit, LitStr, Meta, Receiver, ReturnType, Signature, Token, Type,
+    Lit, LitStr, Meta, Pat, PatType, Receiver, ReturnType, Signature, Token, Type,
 };
 
 mod composition;
+mod fields;
+
+/// Declares the backing struct of an [`macro@instance_model`].
+/// Only fields marked `#[dbgmodel_property]` are exposed, read-only by default.
+/// The getter boxes `&self.field`, so the borrowed field type must implement
+/// `BoxObject`. Names default to PascalCase and help to the first doc paragraph.
+/// Override either with `#[dbgmodel_property(name = "ID", help = "...")]`.
+///
+/// `#[dbgmodel_property(writable)]` assigns directly to the stored Rust field.
+/// The field type must implement `UnboxObject`. For validation or other custom
+/// behavior, use `#[dbgmodel::property(setter = ...)]` on a getter instead.
+#[proc_macro_derive(DbgModel, attributes(dbgmodel_property))]
+pub fn derive_dbgmodel(item: TokenStream) -> TokenStream {
+    fields::derive(parse_macro_input!(item as syn::DeriveInput))
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
 
 /// Generates DbgEng exports for this state struct. List inline model modules
 /// with `#[dbgmodel(models(points, session::bindings))]`. State is built with
@@ -66,14 +83,17 @@ pub fn function_alias(_: TokenStream, _: TokenStream) -> TokenStream {
 /// `Result<T, E>` where `E: Into<Error>`. The special parameters are
 /// recognized by the last segment of their type path (`Host`,
 /// `dbgmodel::Host`, `ObjectRef`, ...).
+/// Trailing `Option<T>` method arguments may be omitted. Both omission and
+/// a DbgModel "no value" object pass `None` to the method.
 ///
 /// Members are exposed using the PascalCase form of the function name unless
 /// overridden with `name = "..."`. Writable properties name their setter:
 /// `#[property(setter = set_label)]`. If `cfg` disables the setter, the
 /// property remains readable.
 /// Methods and properties use the first paragraph of the function's `///`
-/// comments as debugger help. Override it with `help = "..."` or suppress
-/// it with `help = ""`.
+/// comments as debugger help. Method help starts with the call signature,
+/// e.g. `Find(Name, [SearchPath])`, even without a description. Override
+/// the description with `help = "..."` or suppress all help with `help = ""`.
 ///
 /// Members may be re-entered by DbgModel calls they make. Keep mutable state
 /// in a `dbgmodel::ModelCell`: with `&mut Host` a member can borrow it
@@ -120,6 +140,9 @@ fn expand_target(target: Target, attributes: TokenStream, item: TokenStream) -> 
 }
 
 /// Registers the annotated implementation as a `TypedInstanceModel<Self>`.
+///
+/// Derive [`derive@DbgModel`] on the struct, even when all its properties
+/// are implemented as functions. Use one annotated impl per struct.
 ///
 /// Unless the `manual` option is given, the model is registered when the
 /// extension loads and unregistered when it unloads, and the generated
@@ -333,9 +356,9 @@ fn expand_model(
         let shape = Shape::analyze(signature)?;
         shape.check_extension_receiver(grouped)?;
         let name = options.exposed_name(signature);
-        let member = options.member(&name);
         let registration = match kind {
             "property" => {
+                let member = options.member(&name);
                 shape.expect_values(signature, 0, "property getters")?;
                 let get = box_result(&lift(
                     &shape.extension_call(&owner, signature, &[]),
@@ -368,7 +391,7 @@ fn expand_model(
             }
             "method" => {
                 options.reject_setter()?;
-                let (arity, arguments) = method_arguments(&shape, &name);
+                let (member, arity, arguments) = shape.method(&name, &options)?;
                 let call = box_result(&lift(
                     &shape.extension_call(&owner, signature, &arguments),
                     signature,
@@ -569,6 +592,7 @@ fn expand_instance_model(
     let mut constructors = Vec::new();
     let mut constructor_conditions = Vec::new();
     let mut registrations = Vec::new();
+    let mut members = Vec::new();
     let mut deconstructors = Vec::new();
     let mut display_conditions = Vec::new();
     let mut iterable_conditions = Vec::new();
@@ -588,10 +612,13 @@ fn expand_instance_model(
             options.reject_setter()?;
         }
         let name = options.exposed_name(signature);
-        let member = options.member(&name);
+        if matches!(kind, "property" | "method") {
+            members.push((condition.clone(), name.clone()));
+        }
         let data = Some(quote!(__data));
         let registration = match kind {
             "property" => {
+                let member = options.member(&name);
                 shape.expect_values(signature, 0, "property getters")?;
                 let get = box_result(&lift(&shape.call(signature, data.clone(), &[]), signature));
                 setter_registration(
@@ -605,7 +632,7 @@ fn expand_instance_model(
                         setter_shape.expect_mutable_receiver(setter_signature)?;
                         setter_shape.check_instance_host()?;
                         setter_shape.expect_values(setter_signature, 1, "property setters")?;
-                        let value_type = setter_shape.values[0];
+                        let value_type = &setter_shape.values[0].ty;
                         let set = discard(&lift(
                             &setter_shape.call(setter_signature, data.clone(), &[quote!(__value)]),
                             setter_signature,
@@ -620,26 +647,38 @@ fn expand_instance_model(
                     },
                 )?
             }
-            "method" if shape.is_mutable() => {
-                // Arguments are unboxed before, and the result boxed after,
-                // the framework's exclusive borrow of the instance data.
-                let (pattern, ty, arguments) = tuple_arguments(&shape.values);
-                let call = lift(&shape.call(signature, data, &arguments), signature);
-                quote! {
-                    model.add_method(#member, move |__context, __data, __arguments: #ty| {
-                        let #pattern = __arguments;
-                        #call
-                    })?;
-                }
-            }
             "method" => {
-                let (arity, arguments) = method_arguments(&shape, &name);
-                let call = box_result(&lift(&shape.call(signature, data, &arguments), signature));
-                quote! {
-                    model.add_read_only_method(#member, move |__host, __context, __data, __arguments| {
-                        #arity
-                        #call
-                    })?;
+                let (member, arity, arguments) = shape.method(&name, &options)?;
+                if shape.is_mutable() {
+                    let decoded = if shape.raw_arguments() {
+                        quote!(__arguments.to_vec())
+                    } else {
+                        quote!((#(#arguments,)*))
+                    };
+                    let (pattern, ty, values) = tuple_arguments(&shape.values);
+                    let call = lift(&shape.call(signature, data, &values), signature);
+                    quote! {
+                        model.add_method_with_decoder(
+                            #member,
+                            move |__arguments| {
+                                #arity
+                                ::core::result::Result::Ok(#decoded)
+                            },
+                            move |__context, __data, __arguments: #ty| {
+                                let #pattern = __arguments;
+                                #call
+                            },
+                        )?;
+                    }
+                } else {
+                    let call =
+                        box_result(&lift(&shape.call(signature, data, &arguments), signature));
+                    quote! {
+                        model.add_read_only_method(#member, move |__host, __context, __data, __arguments| {
+                            #arity
+                            #call
+                        })?;
+                    }
                 }
             }
             "display" => {
@@ -647,10 +686,16 @@ fn expand_instance_model(
                 display_conditions.push(condition.clone());
                 let arguments = match shape.values.as_slice() {
                     [] => vec![],
+                    [arg] if option_inner(&arg.ty)
+                        .and_then(last_segment)
+                        .is_some_and(|segment| segment.ident == "MetadataRef") =>
+                    {
+                        vec![quote!(__metadata.map(|store| store.with(__host)))]
+                    }
                     [_] => vec![quote!(__metadata)],
                     _ => return Err(syn::Error::new_spanned(
                         signature,
-                        "display functions accept only an optional `Option<&Metadata>` after the context and host",
+                        "display functions accept only `Option<MetadataRef<'_>>` or `Option<&Metadata>` after the context and host",
                     )),
                 };
                 let value = lift(&shape.call(signature, data, &arguments), signature);
@@ -717,7 +762,7 @@ fn expand_instance_model(
                             "indexer setters (indices followed by the value)",
                         )?;
                         let (index_types, value_type) = setter_shape.values.split_at(indices.len());
-                        let value_type = value_type[0];
+                        let value_type = &value_type[0].ty;
                         let (pattern, ty, mut arguments) = tuple_arguments(index_types);
                         arguments.push(quote!(__value));
                         let set = discard(&lift(
@@ -823,12 +868,14 @@ fn expand_instance_model(
             Tokens::new(),
         ),
     };
+    let check_fields = fields::check_collisions(&implementation, &members);
     implementation.items.push(parse_quote! {
-        #[allow(unused_mut)]
         pub fn register_dbgmodel_instance_model(
             host: &::dbgmodel::Host,
         ) -> ::core::result::Result<::dbgmodel::TypedInstanceModel<Self>, ::dbgmodel::Error> {
+            #check_fields
             let mut model = #create;
+            <Self as ::dbgmodel::__private::DbgModelFields>::register_fields(&mut model)?;
             #(#constructors)*
             #(#registrations)*
             #(#deconstructors)*
@@ -876,6 +923,7 @@ fn instance_boxing(ty: &Type, condition: &Tokens) -> Tokens {
 struct MemberOptions {
     name: Option<LitStr>,
     setter: Option<Ident>,
+    writable: bool,
     help: Option<LitStr>,
 }
 
@@ -885,16 +933,29 @@ impl MemberOptions {
         if matches!(attribute.meta, Meta::Path(_)) {
             return Ok(options);
         }
+        let field = attribute.path().is_ident("dbgmodel_property");
         attribute.parse_nested_meta(|meta| {
             if meta.path.is_ident("name") {
+                if options.name.is_some() {
+                    return Err(meta.error("duplicate `name` option"));
+                }
                 options.name = Some(meta.value()?.parse()?);
-            } else if meta.path.is_ident("setter") {
+            } else if field && meta.path.is_ident("writable") {
+                if options.writable {
+                    return Err(meta.error("duplicate `writable` option"));
+                }
+                options.writable = true;
+            } else if !field && meta.path.is_ident("setter") {
                 options.setter = Some(meta.value()?.parse()?);
             } else if meta.path.is_ident("help") {
                 if options.help.is_some() {
                     return Err(meta.error("duplicate `help` option"));
                 }
                 options.help = Some(meta.value()?.parse()?);
+            } else if field {
+                return Err(
+                    meta.error("expected `name = \"...\"`, `help = \"...\"`, or `writable`")
+                );
             } else {
                 return Err(meta
                     .error("expected `name = \"...\"`, `help = \"...\"`, or `setter = function`"));
@@ -952,7 +1013,7 @@ struct Shape<'a> {
     host: Option<&'a Type>,
     /// Framework-supplied parameters, in declaration order.
     specials: Vec<Special>,
-    values: Vec<&'a Type>,
+    values: Vec<&'a PatType>,
 }
 
 impl<'a> Shape<'a> {
@@ -1001,7 +1062,7 @@ impl<'a> Shape<'a> {
                         shape.host = Some(&typed.ty);
                         shape.specials.push(Special::Host { mutable });
                     } else {
-                        shape.values.push(&typed.ty);
+                        shape.values.push(typed);
                     }
                 }
             }
@@ -1021,6 +1082,61 @@ impl<'a> Shape<'a> {
     fn is_mutable(&self) -> bool {
         self.receiver
             .is_some_and(|receiver| receiver.mutability.is_some())
+    }
+
+    fn raw_arguments(&self) -> bool {
+        matches!(self.values.as_slice(), [only] if is_object_slice(&only.ty))
+    }
+
+    fn method(
+        &self,
+        name: &LitStr,
+        options: &MemberOptions,
+    ) -> syn::Result<(Tokens, Tokens, Vec<Tokens>)> {
+        let total = self.values.len();
+        let mut required = total;
+        let raw = self.raw_arguments();
+        let mut parameters = Vec::with_capacity(total);
+        for (index, value) in self.values.iter().enumerate() {
+            let parameter = match &*value.pat {
+                Pat::Ident(binding) => pascal_case(&binding.ident),
+                _ => format!("Argument{}", index + 1),
+            };
+            if raw {
+                parameters.push(format!("[{parameter}...]"));
+            } else if option_inner(&value.ty).is_some() {
+                required = required.min(index);
+                parameters.push(format!("[{parameter}]"));
+            } else if required < total {
+                return Err(syn::Error::new_spanned(
+                    value,
+                    "required method parameters cannot follow an optional `Option<T>` parameter",
+                ));
+            } else {
+                parameters.push(parameter);
+            }
+        }
+        let usage = format!("{}({})", name.value(), parameters.join(", "));
+        let member = match &options.help {
+            Some(help) if help.value().trim().is_empty() => quote!(#name),
+            Some(help) => {
+                let help = format!("{usage} - {}", help.value());
+                quote!(::dbgmodel::Member::with_help(#name, #help))
+            }
+            None => quote!(::dbgmodel::Member::with_help(#name, #usage)),
+        };
+        if required == total {
+            let (arity, arguments) = method_arguments(self, name);
+            return Ok((member, arity, arguments));
+        }
+        let arity = quote! {
+            ::dbgmodel::__private::check_arity_range(__arguments, #required, #total, #name)?;
+        };
+        let mut arguments = unboxed_arguments(required, quote!(__arguments), name);
+        arguments.extend((required..total).map(|index| {
+            quote!(::dbgmodel::__private::unbox_optional_argument(__arguments, #index, #name)?)
+        }));
+        Ok((member, arity, arguments))
     }
 
     fn expect_receiver(&self, signature: &Signature, allow_mutable: bool) -> syn::Result<()> {
@@ -1155,10 +1271,8 @@ impl<'a> Shape<'a> {
 }
 
 fn method_arguments(shape: &Shape<'_>, name: &LitStr) -> (Tokens, Vec<Tokens>) {
-    if let [only] = shape.values.as_slice() {
-        if is_object_slice(only) {
-            return (Tokens::new(), vec![quote!(__arguments)]);
-        }
+    if shape.raw_arguments() {
+        return (Tokens::new(), vec![quote!(__arguments)]);
     }
     let count = shape.values.len();
     let arity = quote! { ::dbgmodel::__private::check_arity(__arguments, #count, #name)?; };
@@ -1174,9 +1288,9 @@ fn unboxed_arguments(count: usize, source: Tokens, name: &LitStr) -> Vec<Tokens>
 /// Builds a tuple type, a destructuring pattern, and call arguments for
 /// values unboxed by `dbgmodel::UnboxArguments`. A single `&[Object]`
 /// parameter receives the raw arguments as a `Vec<Object>`.
-fn tuple_arguments(values: &[&Type]) -> (Tokens, Tokens, Vec<Tokens>) {
+fn tuple_arguments(values: &[&PatType]) -> (Tokens, Tokens, Vec<Tokens>) {
     if let [only] = values {
-        if is_object_slice(only) {
+        if is_object_slice(&only.ty) {
             return (
                 quote!(__raw),
                 quote!(::std::vec::Vec<::dbgmodel::Object>),
@@ -1187,9 +1301,10 @@ fn tuple_arguments(values: &[&Type]) -> (Tokens, Tokens, Vec<Tokens>) {
     let names: Vec<_> = (0..values.len())
         .map(|index| quote::format_ident!("__argument{}", index))
         .collect();
+    let types = values.iter().map(|value| &value.ty);
     (
         quote!((#(#names,)*)),
-        quote!((#(#values,)*)),
+        quote!((#(#types,)*)),
         names.iter().map(|name| quote!(#name)).collect(),
     )
 }
@@ -1460,6 +1575,17 @@ fn is_result(ty: &Type) -> bool {
     last_segment(ty).is_some_and(|segment| segment.ident == "Result")
 }
 
+fn option_inner(ty: &Type) -> Option<&Type> {
+    let segment = last_segment(ty).filter(|segment| segment.ident == "Option")?;
+    let syn::PathArguments::AngleBracketed(args) = &segment.arguments else {
+        return None;
+    };
+    match args.args.first()? {
+        syn::GenericArgument::Type(inner) => Some(inner),
+        _ => None,
+    }
+}
+
 /// Converts `snake_case` to the PascalCase convention used by DbgModel.
 fn pascal_case(ident: &Ident) -> String {
     let ident = ident.to_string();
@@ -1507,6 +1633,20 @@ mod tests {
     }
 
     #[test]
+    fn rejects_required_method_parameters_after_optional_ones() {
+        let signature: Signature =
+            syn::parse_str("fn f(&mut self, first: Option<u64>, second: u64)").unwrap();
+        let shape = Shape::analyze(&signature).unwrap();
+        let options = MemberOptions::default();
+        let error = shape
+            .method(&options.exposed_name(&signature), &options)
+            .unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("required method parameters cannot follow"));
+    }
+
+    #[test]
     fn detects_context_and_raw_argument_parameters() {
         let signature: Signature = syn::parse_str(
             "fn f(&self, context: &dbgmodel::Object, values: &[Object], count: u32)",
@@ -1515,8 +1655,8 @@ mod tests {
         let shape = Shape::analyze(&signature).unwrap();
         assert!(shape.receiver.is_some() && shape.context);
         assert_eq!(shape.values.len(), 2);
-        assert!(is_object_slice(shape.values[0]));
-        assert!(!is_object_slice(shape.values[1]));
+        assert!(is_object_slice(&shape.values[0].ty));
+        assert!(!is_object_slice(&shape.values[1].ty));
     }
 
     #[test]
