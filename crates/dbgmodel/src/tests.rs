@@ -3,11 +3,11 @@ use std::rc::Rc;
 
 use dbgmodel_sys::concepts::{IterableConcept, ModelIterator};
 use dbgmodel_sys::E_NOT_SET;
-use windows::Win32::Foundation::{E_FAIL, E_ILLEGAL_METHOD_CALL, E_INVALIDARG};
+use windows::Win32::Foundation::{E_ABORT, E_FAIL, E_ILLEGAL_METHOD_CALL, E_INVALIDARG};
 
 use crate::{
-    w, BoxObject, Cursor, Error, Host, Intrinsic, Metadata, Object, ObjectKind, TypedInstanceModel,
-    BSTR,
+    w, BoxObject, Cursor, Error, Host, Intrinsic, Metadata, Object, ObjectKind, ResultExt,
+    TypedInstanceModel, BSTR,
 };
 
 fn with_host(test: impl FnOnce(&mut Host)) {
@@ -183,6 +183,42 @@ fn display_metadata_reaches_the_provider_for_each_call() {
         );
         assert_eq!(view.to_display_string(Some(&defaults)).unwrap(), "0x2a");
         assert_eq!(view.to_display_string(None).unwrap(), "no metadata: 42");
+    });
+}
+
+#[test]
+fn error_values_preserve_debugger_diagnostics_but_not_arbitrary_payloads() {
+    with_host(|host| {
+        let value = Ok(42u64).or_error_object(host).unwrap();
+        assert_eq!(value.unbox::<u64>().unwrap(), 42);
+
+        let error = Error::failed("detail unavailable").with_error_object(value);
+        let detail = host.or_error_object::<u64>(Err(error)).unwrap();
+        assert_eq!(detail.kind().unwrap(), ObjectKind::Error);
+
+        let error = Error::failed("outer failure").with_error_object(detail);
+        let preserved = Err::<u64, _>(error).or_error_object(host).unwrap();
+        assert_eq!(
+            preserved.with(host).to_display_string(None).unwrap(),
+            "detail unavailable"
+        );
+    });
+}
+
+#[test]
+fn error_values_propagate_interrupts_and_conversion_failures() {
+    with_host(|host| {
+        let interrupted = Error::aborted("stop").with_error_object(host.box_value(7u64).unwrap());
+        let error = Err::<u64, _>(interrupted)
+            .or_error_object(host)
+            .err()
+            .unwrap();
+        assert_eq!(error.hresult(), E_ABORT);
+        assert_eq!(error.error_object().unwrap().unbox::<u64>().unwrap(), 7);
+
+        let invalid = Error::failed("embedded\0nul");
+        let error = host.or_error_object::<u64>(Err(invalid)).err().unwrap();
+        assert_eq!(error.hresult(), E_INVALIDARG);
     });
 }
 

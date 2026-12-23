@@ -118,6 +118,12 @@ adapters check argument counts, unbox arguments, and box results. Members can
 return a value or a `Result`; Rust's snake_case names become PascalCase
 debugger names unless overridden.
 
+When a property is unavailable but `dx` should still show its siblings,
+import `dbgmodel::ResultExt` and end the getter with `result.or_error_object(host)`
+or call `host.or_error_object(result)` directly. Both box a successful value
+or display the failure on that property. Interrupts still propagate. Use `?`
+instead when the failure should stop the operation.
+
 Each attribute says where its members go:
 
 - `#[dbgmodel::extend("Debugger.Models.Process")]` adds them to a named

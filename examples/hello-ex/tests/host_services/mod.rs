@@ -55,6 +55,8 @@ fn host_services_in_live_and_dump_sessions() {
         &[
             "dx @$cursession.TargetKind",
             "dx @$cursession.DumpPath()",
+            ".echo CHECK_REPORT",
+            "dx -r1 @$cursession.Report",
             ".echo NATIVE_THREADS",
             "~",
             ".echo WALK_THREADS",
@@ -88,6 +90,12 @@ fn host_services_in_live_and_dump_sessions() {
         ],
         &[],
     );
+    let report = between(&live, "CHECK_REPORT", "NATIVE_THREADS");
+    assert!(
+        results(report, "Detail").any(|value| value.contains("detail unavailable")),
+        "{report}"
+    );
+    assert_eq!(results(report, "Count").next(), Some("0x2a"), "{report}");
     let mut native = between(&live, "NATIVE_THREADS", "WALK_THREADS")
         .lines()
         .filter_map(|line| line.split_once("Id: "))

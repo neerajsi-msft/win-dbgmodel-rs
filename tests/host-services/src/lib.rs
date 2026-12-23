@@ -11,7 +11,22 @@ struct Probe {
 #[dbgmodel::models]
 mod session {
     use super::Probe;
-    use dbgmodel::{Cursor, Error, Host, HostContext, Object, ObjectRef};
+    use dbgmodel::{Cursor, Error, Host, HostContext, Object, ObjectRef, ResultExt};
+
+    struct Report;
+
+    #[dbgmodel::instance_model]
+    impl Report {
+        #[dbgmodel::property]
+        fn detail(&self, host: &Host) -> Result<Object, Error> {
+            Err::<u64, _>(Error::failed("detail unavailable")).or_error_object(host)
+        }
+
+        #[dbgmodel::property]
+        fn count(&self) -> u64 {
+            42
+        }
+    }
 
     struct ThreadIds(Object);
 
@@ -28,6 +43,11 @@ mod session {
 
     #[dbgmodel::extend("Debugger.Models.Session")]
     impl Probe {
+        #[dbgmodel::property]
+        fn report() -> Report {
+            Report
+        }
+
         #[dbgmodel::property]
         fn alias_calls(&self) -> u64 {
             self.calls.get()

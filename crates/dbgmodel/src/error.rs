@@ -1,7 +1,57 @@
 use windows::Win32::Foundation::{E_ABORT, E_BOUNDS, E_FAIL};
 use windows_core::HRESULT;
 
-use crate::{Host, Object};
+use crate::{BoxObject, Host, Object, ObjectKind};
+
+/// Helpers for returning a fallible value to the debugger.
+pub trait ResultExt {
+    /// Calls [`Host::or_error_object`] at the end of a chain. Ordinary errors
+    /// become displayable values, while interrupts and boxing failures propagate.
+    ///
+    /// ```
+    /// use dbgmodel::ResultExt;
+    /// # use dbgmodel::{Error, Object, ObjectRef};
+    /// # fn frame_count(thread: ObjectRef<'_>) -> Result<Object, Error> {
+    /// thread.get_key("Stack")
+    ///     .and_then(|stack| stack.get_key("FrameCount"))
+    ///     .or_error_object(thread.host())
+    /// # }
+    /// ```
+    fn or_error_object(self, host: &Host) -> Result<Object, Error>;
+}
+
+impl<T: BoxObject> ResultExt for Result<T, Error> {
+    fn or_error_object(self, host: &Host) -> Result<Object, Error> {
+        host.or_error_object(self)
+    }
+}
+
+impl Host {
+    /// Boxes a successful result or returns a DbgModel error object as a value.
+    ///
+    /// Use this in a property getter when `dx` should still display the other
+    /// properties of the parent. Unlike propagating the error with `?`, this
+    /// lets the getter succeed with an [`ObjectKind::Error`] value.
+    ///
+    /// Reuses an attached error object when available. Interrupts (`E_ABORT`)
+    /// and failures while boxing or creating the error object still propagate.
+    ///
+    /// For method chaining, see [`ResultExt::or_error_object`].
+    pub fn or_error_object<T: BoxObject>(&self, result: Result<T, Error>) -> Result<Object, Error> {
+        match result {
+            Ok(value) => self.box_value(value),
+            Err(error) if error.hresult == E_ABORT => Err(error),
+            Err(error) => {
+                if let Some(object) = error.object {
+                    if object.kind()? == ObjectKind::Error {
+                        return Ok(object);
+                    }
+                }
+                self.error_object(error.hresult, &error.message)
+            }
+        }
+    }
+}
 
 /// An error returned by a DbgModel operation.
 ///

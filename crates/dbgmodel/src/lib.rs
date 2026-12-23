@@ -173,7 +173,7 @@ pub use dbgmodel_macros::{
 };
 pub use dbgmodel_sys::engine::{PdbIdentity, TargetKind};
 pub use dbgmodel_sys::{can_unload, ProviderObjectGuard};
-pub use error::Error;
+pub use error::{Error, ResultExt};
 pub use extension::{__private, Extension};
 pub use host::Host;
 pub use intrinsic::Intrinsic;
