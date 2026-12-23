@@ -112,7 +112,7 @@ fn conditional_provider_members_compile() {
             let extension = Extension::create_dbgmodel_model(host).unwrap();
             let model = Instance::register_dbgmodel_instance_model(host).unwrap();
             let instance = model.construct_instance(host, &[]).unwrap();
-            let replacement = host.box_value(&7u64).unwrap();
+            let replacement = host.box_value(7u64).unwrap();
             for (object, expected) in [(extension.model_object(), 1), (&instance, 42)] {
                 let view = object.with(host);
                 let (_, metadata) = view.get_key_object("Value").unwrap();
@@ -128,7 +128,7 @@ fn conditional_provider_members_compile() {
             let view = instance.with(host);
             let first = view.iter().unwrap().next().unwrap().unwrap();
             assert_eq!(first.value().unbox::<u64>().unwrap(), 0);
-            let indices = [host.box_value(&5u64).unwrap()];
+            let indices = [host.box_value(5u64).unwrap()];
             assert_eq!(view.index(&indices).unwrap().unbox::<u64>().unwrap(), 5);
             assert!(view.set_index(&indices, &replacement).is_err());
         });

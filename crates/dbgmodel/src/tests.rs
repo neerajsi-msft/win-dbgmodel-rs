@@ -15,14 +15,39 @@ fn with_host(test: impl FnOnce(&mut Host<'_>)) {
 #[test]
 fn intrinsic_values_can_be_read_repeatedly() {
     with_host(|host| {
-        let boxed = host.box_value(&Intrinsic::Empty).unwrap();
+        let boxed = host.box_value(Intrinsic::Empty).unwrap();
         assert_eq!(boxed.kind().unwrap(), ObjectKind::NoValue);
         assert_eq!(boxed.unbox::<Intrinsic>().unwrap(), Intrinsic::Empty);
 
-        let text = host.box_value(&"hello").unwrap();
+        let text = host.box_value("hello").unwrap();
         assert_eq!(text.unbox::<String>().unwrap(), "hello");
         assert_eq!(text.intrinsic().unwrap(), Intrinsic::String("hello".into()));
         assert_eq!(text.unbox::<String>().unwrap(), "hello");
+    });
+}
+
+#[test]
+fn calls_borrow_the_original_argument_slots_at_any_arity() {
+    with_host(|host| {
+        let context = host.synthetic_object().unwrap();
+        let arguments: Vec<_> = (0..9u64).map(|n| host.box_value(n).unwrap()).collect();
+        let start = arguments.as_ptr();
+        let function = host
+            .function_object(move |host, args| {
+                if !args.is_empty() && args.as_ptr() != start {
+                    return Err(Error::failed("the argument buffer was copied"));
+                }
+                host.box_value(args.len() as u64)
+            })
+            .unwrap();
+
+        for count in [0, 1, 8, 9] {
+            let result = function
+                .with(host)
+                .call(&context, &arguments[..count])
+                .unwrap();
+            assert_eq!(result.unbox::<u64>().unwrap(), count as u64);
+        }
     });
 }
 
@@ -31,8 +56,8 @@ fn defining_a_key_is_distinct_from_assigning_it() {
     with_host(|host| {
         let object = host.synthetic_object().unwrap();
         let view = object.with(host);
-        let initial = host.box_value(&1u64).unwrap();
-        let replacement = host.box_value(&2u64).unwrap();
+        let initial = host.box_value(1u64).unwrap();
+        let replacement = host.box_value(2u64).unwrap();
         assert!(view.set_key_value("Value", &initial).is_err());
         view.define_key("Value", &initial, None).unwrap();
         view.set_key_value("Value", &replacement).unwrap();
@@ -83,12 +108,12 @@ fn display_metadata_reaches_the_provider_for_each_call() {
             "no radix: 42"
         );
         defaults
-            .set_key("PreferredRadix", &host.box_value(&16u32).unwrap(), None)
+            .set_key("PreferredRadix", &host.box_value(16u32).unwrap(), None)
             .unwrap();
         let options = Metadata::new(host, Some(&defaults)).unwrap();
         assert_eq!(view.to_display_string(Some(&options)).unwrap(), "0x2a");
         options
-            .set_key("PreferredRadix", &host.box_value(&10u32).unwrap(), None)
+            .set_key("PreferredRadix", &host.box_value(10u32).unwrap(), None)
             .unwrap();
         assert_eq!(
             view.try_to_display_string(Some(&options))
@@ -146,14 +171,14 @@ fn typed_instance_round_trips_through_indexing_and_construction() {
             .unwrap();
 
         let instance = model
-            .construct_instance(host, &[host.box_value(&42u64).unwrap()])
+            .construct_instance(host, &[host.box_value(42u64).unwrap()])
             .unwrap();
         assert!(model.is_instance(&instance).unwrap());
         let view = instance.with(host);
-        let index = host.box_value(&0u64).unwrap();
+        let index = host.box_value(0u64).unwrap();
         // The setter callback takes its decoded index tuple.
         let indexes = [index];
-        view.set_index(&indexes, &host.box_value(&43u64).unwrap())
+        view.set_index(&indexes, &host.box_value(43u64).unwrap())
             .unwrap();
         assert_eq!(view.index(&indexes).unwrap().unbox::<u64>().unwrap(), 43);
 
@@ -243,7 +268,7 @@ fn lazy_iteration_reports_traversal_errors_with_their_object() {
         let mut model = TypedInstanceModel::<()>::new(host).unwrap();
         model
             .add_lazy_iterable(|host, _, _| {
-                let detail = host.box_value(&"item failed")?;
+                let detail = host.box_value("item failed")?;
                 let error = Error::new(E_INVALIDARG, "item failed").with_error_object(detail);
                 Ok([Ok(0u64), Err(error), Ok(2)].into_iter())
             })
@@ -285,11 +310,11 @@ fn lazy_iteration_does_not_mistake_a_bounds_error_for_exhaustion() {
 fn lazy_boxing_rejects_reentrant_reset_and_can_restart_after_failure() {
     struct Reenter(Rc<Cell<Option<ModelIterator>>>);
     impl BoxObject for Reenter {
-        fn box_object(&self, host: &Host<'_>) -> Result<Object, Error> {
+        fn box_object(self, host: &Host<'_>) -> Result<Object, Error> {
             if let Some(iterator) = self.0.take() {
                 iterator.reset()?;
             }
-            host.box_value(&42u64)
+            host.box_value(42u64)
         }
     }
 

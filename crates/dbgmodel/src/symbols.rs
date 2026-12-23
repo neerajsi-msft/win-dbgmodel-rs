@@ -344,7 +344,7 @@ impl Constant {
             .0
             .value()
             .map_err(failed("IDebugHostConstant::GetValue failed"))?;
-        host.box_value(&Intrinsic::from_sys(value))
+        host.box_value(Intrinsic::from_sys(value))
     }
 }
 
@@ -412,6 +412,6 @@ impl Field {
             .0
             .value()
             .map_err(failed("IDebugHostField::GetValue failed"))?;
-        host.box_value(&Intrinsic::from_sys(value))
+        host.box_value(Intrinsic::from_sys(value))
     }
 }

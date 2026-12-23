@@ -9,7 +9,7 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
-dbgmodel = { workspace = true, features = ["unchecked"] }
+dbgmodel = { workspace = true, features = ["linkme", "unchecked"] }
 widestring.workspace = true
 windows-core.workspace = true
 

@@ -3,10 +3,17 @@ use crate::{Error, Host, Intrinsic, Object, ObjectKind, ObjectRef};
 
 /// Converts a Rust value into a DbgModel object using the supplied host.
 ///
-/// Boxing needs the data model manager, so it takes the host token.
+/// Boxing consumes the value. Text can be borrowed as `&str`. For a debugger
+/// handle, pass the owned [`Object`] or explicitly clone it to keep a reference.
+///
+/// ```compile_fail,E0277
+/// fn borrowed(host: &dbgmodel::Host, object: &dbgmodel::Object) {
+///     host.box_value(object).unwrap(); // use object.clone() instead
+/// }
+/// ```
 pub trait BoxObject {
     /// Creates a DbgModel object holding this value.
-    fn box_object(&self, host: &Host<'_>) -> Result<Object, Error>;
+    fn box_object(self, host: &Host<'_>) -> Result<Object, Error>;
 }
 
 /// Extracts a Rust value from a DbgModel object.
@@ -21,9 +28,10 @@ pub trait UnboxObject: Sized {
 /// Extracts a member's arguments from DbgModel call arguments.
 ///
 /// Implemented for tuples of [`UnboxObject`] values, which check the
-/// argument count, and for `Vec<Object>`, which accepts any arguments
-/// unchanged. Mutating typed instance members receive their arguments this
-/// way so that they are unboxed before the instance data is borrowed.
+/// argument count and decode directly from the borrowed slice, and for
+/// `Vec<Object>`, which clones the handles to retain all arguments.
+/// Mutating typed instance members receive their arguments this way so
+/// that they are unboxed before the instance data is borrowed.
 pub trait UnboxArguments: Sized {
     /// Unboxes `arguments` for the member named `member`.
     fn unbox_arguments(arguments: &[Object], member: &str) -> Result<Self, Error>;
@@ -59,7 +67,7 @@ unbox_tuple!(8, A 0, B 1, C 2, D 3, E 4, F 5, G 6, H 7);
 
 impl Host<'_> {
     /// Boxes `value` into a DbgModel object.
-    pub fn box_value<T: BoxObject + ?Sized>(&self, value: &T) -> Result<Object, Error> {
+    pub fn box_value<T: BoxObject>(&self, value: T) -> Result<Object, Error> {
         value.box_object(self)
     }
 }
@@ -72,15 +80,15 @@ impl Object {
 }
 
 impl BoxObject for Object {
-    fn box_object(&self, _host: &Host<'_>) -> Result<Object, Error> {
-        Ok(self.clone())
+    fn box_object(self, _host: &Host<'_>) -> Result<Object, Error> {
+        Ok(self)
     }
 }
 
 /// Boxes the bound object itself.
 impl BoxObject for ObjectRef<'_> {
-    fn box_object(&self, _host: &Host<'_>) -> Result<Object, Error> {
-        Ok(self.object().clone())
+    fn box_object(self, _host: &Host<'_>) -> Result<Object, Error> {
+        Ok(self.detach())
     }
 }
 
@@ -90,26 +98,29 @@ impl UnboxObject for Object {
     }
 }
 
-impl<T: BoxObject + ?Sized> BoxObject for &T {
-    fn box_object(&self, host: &Host<'_>) -> Result<Object, Error> {
-        (**self).box_object(host)
-    }
-}
-
 /// Boxes as DbgModel's "no value" object.
 impl BoxObject for () {
-    fn box_object(&self, host: &Host<'_>) -> Result<Object, Error> {
+    fn box_object(self, host: &Host<'_>) -> Result<Object, Error> {
         host.no_value()
     }
 }
 
 /// `None` boxes as DbgModel's "no value" object.
 impl<T: BoxObject> BoxObject for Option<T> {
-    fn box_object(&self, host: &Host<'_>) -> Result<Object, Error> {
+    fn box_object(self, host: &Host<'_>) -> Result<Object, Error> {
         match self {
             Some(value) => value.box_object(host),
             None => host.no_value(),
         }
+    }
+}
+
+impl<'a, T> BoxObject for &'a Option<T>
+where
+    &'a T: BoxObject,
+{
+    fn box_object(self, host: &Host<'_>) -> Result<Object, Error> {
+        self.as_ref().box_object(host)
     }
 }
 
@@ -124,14 +135,20 @@ impl<T: UnboxObject> UnboxObject for Option<T> {
     }
 }
 
-impl BoxObject for str {
-    fn box_object(&self, host: &Host<'_>) -> Result<Object, Error> {
-        Intrinsic::String(self.to_owned()).box_object(host)
+impl BoxObject for &str {
+    fn box_object(self, host: &Host<'_>) -> Result<Object, Error> {
+        host.intrinsic(&dbgmodel_sys::Intrinsic::String(self.into()))
+    }
+}
+
+impl BoxObject for &String {
+    fn box_object(self, host: &Host<'_>) -> Result<Object, Error> {
+        self.as_str().box_object(host)
     }
 }
 
 impl BoxObject for String {
-    fn box_object(&self, host: &Host<'_>) -> Result<Object, Error> {
+    fn box_object(self, host: &Host<'_>) -> Result<Object, Error> {
         self.as_str().box_object(host)
     }
 }
@@ -145,8 +162,14 @@ impl UnboxObject for String {
 macro_rules! intrinsic {
     ($ty:ty, $variant:ident, $unbox:expr) => {
         impl BoxObject for $ty {
-            fn box_object(&self, host: &Host<'_>) -> Result<Object, Error> {
-                Intrinsic::$variant(*self).box_object(host)
+            fn box_object(self, host: &Host<'_>) -> Result<Object, Error> {
+                Intrinsic::$variant(self).box_object(host)
+            }
+        }
+
+        impl BoxObject for &$ty {
+            fn box_object(self, host: &Host<'_>) -> Result<Object, Error> {
+                (*self).box_object(host)
             }
         }
 

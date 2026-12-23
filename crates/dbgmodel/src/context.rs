@@ -29,7 +29,13 @@ impl HostContext {
 }
 
 impl BoxObject for HostContext {
-    fn box_object(&self, host: &Host<'_>) -> Result<Object, Error> {
+    fn box_object(self, host: &Host<'_>) -> Result<Object, Error> {
+        (&self).box_object(host)
+    }
+}
+
+impl BoxObject for &HostContext {
+    fn box_object(self, host: &Host<'_>) -> Result<Object, Error> {
         host.manager()
             .context_object(&self.0)
             .map(Object::from_sys)

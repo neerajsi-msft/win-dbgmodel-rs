@@ -4,12 +4,20 @@
 //!
 //! Engine access goes through a [`Host`] token. The crate creates a token
 //! for extension initialization and uninitialization (see
-//! [`extension_entry!`]) and a fresh one on entry to every provider callback;
+//! [`derive@Extension`] and [`extension_entry!`]) and a fresh one on entry to every provider callback;
 //! user code cannot create, clone or store one.
 //!
 //! The rule is: **every high-level operation that can run extension-provided
 //! code needs the host**. Which operations those are follows from DbgModel
 //! API semantics, not from the objects involved at run time.
+//!
+//! # Extension state
+//!
+//! Derive [`derive@Extension`] on the state and select [`macro@models`]
+//! modules with `#[dbgmodel(models(module_a, module_b))]`. Named model
+//! members on that struct can take `&self` and use a [`ModelCell`] to share
+//! mutable state. A typed instance's `&self` is instead its own backing
+//! value. Return that value directly to box it with its [`InstanceModel`].
 //!
 //! # `Object` and `ObjectRef`
 //!
@@ -33,7 +41,7 @@
 //! for thread in process.with(host).get_key("Threads")?.iter()? {
 //!     let _id: u64 = thread?.value().get_key("Id")?.try_into()?;
 //! }
-//! let _owned: u64 = u64::try_from(host.box_value(&42u64)?)?;
+//! let _owned: u64 = u64::try_from(host.box_value(42u64)?)?;
 //! # Ok(()) }
 //! ```
 //!
@@ -122,8 +130,8 @@
 
 #![cfg(windows)]
 // DbgModel COM calls go through the wrappers in dbgmodel-sys.
-// The only unsafe code left here is the DbgEng export contract in __private,
-// allowed explicitly.
+// Only the DbgEng export contract and borrowed views of transparent
+// handles opt in to unsafe code.
 #![deny(unsafe_code)]
 
 mod boxing;
@@ -148,13 +156,14 @@ pub use boxing::{BoxObject, UnboxArguments, UnboxObject};
 pub use cell::ModelCell;
 pub use context::HostContext;
 pub use dbgmodel_macros::{
-    comparable, constructor, deconstructor, display, equatable, extend, indexer, instance_model,
-    iterable, lazy_iterable, method, property, type_extension, type_model,
+    comparable, constructor, deconstructor, display, equatable, extend, function_alias, indexer,
+    instance_model, iterable, lazy_iterable, method, models, property, type_extension, type_model,
+    Extension,
 };
 pub use dbgmodel_sys::engine::{PdbIdentity, TargetKind};
 pub use dbgmodel_sys::{can_unload, ProviderObjectGuard};
 pub use error::Error;
-pub use extension::__private;
+pub use extension::{__private, Extension};
 pub use host::Host;
 pub use intrinsic::Intrinsic;
 pub use metadata::Metadata;
@@ -171,4 +180,7 @@ pub use types::{
 pub use windows::Win32::System::Variant::VARENUM as VariantType;
 pub use windows_core;
 
-pub use provider::{ExtensionModel, Getter, Member, Method, Setter, TypedInstanceModel};
+pub use provider::{
+    ExtensionModel, FunctionAlias, Getter, InstanceModel, Member, Method, Setter,
+    TypedInstanceModel,
+};

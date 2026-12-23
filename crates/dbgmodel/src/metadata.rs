@@ -5,6 +5,7 @@ use crate::error::wide;
 use crate::{Error, Host, Object, ObjectRef};
 
 /// An owned DbgModel key store used for metadata.
+#[repr(transparent)]
 #[derive(Clone)]
 pub struct Metadata(KeyStore);
 
@@ -21,6 +22,13 @@ impl Metadata {
 
     pub(crate) fn from_sys(store: KeyStore) -> Self {
         Self(store)
+    }
+
+    #[allow(unsafe_code)]
+    pub(crate) fn from_sys_ref(store: &KeyStore) -> &Self {
+        // SAFETY: Metadata is transparent over KeyStore with no additional
+        // invariants. The view borrows the same live reference.
+        unsafe { &*std::ptr::from_ref(store).cast::<Self>() }
     }
 
     pub(crate) fn as_sys(&self) -> &KeyStore {

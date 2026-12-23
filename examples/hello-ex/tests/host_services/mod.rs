@@ -57,6 +57,7 @@ fn host_services_in_live_and_dump_sessions() {
             "dx @$cursession.DumpPath()",
             "dx @$rust_host_probe(1)",
             "!rust_host_probe 1, 2",
+            "dx @$cursession.AliasCalls",
             ".echo BEFORE_SYMBOLS",
             "dx @$cursession.FixturePdb()",
             "ld hello_target",
@@ -77,6 +78,7 @@ fn host_services_in_live_and_dump_sessions() {
         ("@$cursession.DumpPath()", "none"),
         ("@$rust_host_probe(1)", "0x1"),
         ("@$rust_host_probe(1, 2)", "0x2"),
+        ("@$cursession.AliasCalls", "0x2"),
     ] {
         assert!(
             results(&live, expression).any(|value| value == expected),

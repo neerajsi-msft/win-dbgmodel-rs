@@ -242,10 +242,17 @@ impl HostContext {
 }
 
 /// An owned `IDebugHostTypeSignature` reference.
+#[repr(transparent)]
 #[derive(Clone, Debug)]
 pub struct HostTypeSignature(pub(crate) IDebugHostTypeSignature);
 
 impl HostTypeSignature {
+    pub(crate) fn from_ref(signature: &IDebugHostTypeSignature) -> &Self {
+        // SAFETY: HostTypeSignature is transparent over IDebugHostTypeSignature,
+        // so this borrows the same live COM reference.
+        unsafe { &*std::ptr::from_ref(signature).cast::<Self>() }
+    }
+
     /// Returns a 32-bit hash code for the signature.
     pub fn hash_code(&self) -> windows_core::Result<u32> {
         // SAFETY: live receiver; the result is a copied integer.

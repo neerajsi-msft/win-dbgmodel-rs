@@ -86,14 +86,20 @@ impl Intrinsic {
 }
 
 impl BoxObject for Intrinsic {
-    fn box_object(&self, host: &Host<'_>) -> Result<Object, Error> {
+    fn box_object(self, host: &Host<'_>) -> Result<Object, Error> {
+        (&self).box_object(host)
+    }
+}
+
+impl BoxObject for &Intrinsic {
+    fn box_object(self, host: &Host<'_>) -> Result<Object, Error> {
         match self {
-            Self::Empty => host.no_value(),
-            Self::Interface => Err(Error::new(
+            Intrinsic::Empty => host.no_value(),
+            Intrinsic::Interface => Err(Error::new(
                 E_NOTIMPL,
                 "interface intrinsics must be boxed with their DbgModel object kind",
             )),
-            Self::Unsupported(kind) => Err(Error::new(
+            Intrinsic::Unsupported(kind) => Err(Error::new(
                 E_NOTIMPL,
                 format!("unsupported VARIANT type {kind}"),
             )),

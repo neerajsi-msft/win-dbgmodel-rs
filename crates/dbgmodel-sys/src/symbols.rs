@@ -111,9 +111,16 @@ impl HostSymbol {
 }
 
 /// An owned `IDebugHostSymbolEnumerator` reference.
+#[repr(transparent)]
 pub struct HostSymbolEnumerator(pub(crate) IDebugHostSymbolEnumerator);
 
 impl HostSymbolEnumerator {
+    pub(crate) fn from_ref(enumerator: &IDebugHostSymbolEnumerator) -> &Self {
+        // SAFETY: HostSymbolEnumerator is transparent over IDebugHostSymbolEnumerator,
+        // so this borrows the same live COM reference.
+        unsafe { &*std::ptr::from_ref(enumerator).cast::<Self>() }
+    }
+
     /// Resets the enumeration to the beginning.
     pub fn reset(&self) -> windows_core::Result<()> {
         // SAFETY: live receiver; there are no arguments or outputs.

@@ -9,16 +9,49 @@ use syn::{
     Lit, LitStr, Meta, Receiver, ReturnType, Signature, Token, Type,
 };
 
+mod composition;
+
+/// Generates DbgEng exports for this state struct. List inline model modules
+/// with `#[dbgmodel(models(points, session::bindings))]`. State is built with
+/// `Default` or `#[dbgmodel(initialize = MyState::new)]`, a function taking
+/// `&mut Host` and returning `Result<Self, Error>`. Do not also invoke
+/// `extension_entry!`. Modules register in list order and detach in reverse.
+#[proc_macro_derive(Extension, attributes(dbgmodel))]
+pub fn derive_extension(item: TokenStream) -> TokenStream {
+    composition::derive(parse_macro_input!(item as syn::DeriveInput))
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+/// Groups direct model implementations in an inline module for the
+/// [`Extension`](derive@Extension) derive. Each non-manual model registers
+/// in source order. Named and native model members on the extension state
+/// can take `&self`. Annotate an inherent method with
+/// `#[function_alias("my_command")]` for a receiver-less debugger alias.
+#[proc_macro_attribute]
+pub fn models(attr: TokenStream, item: TokenStream) -> TokenStream {
+    parse_macro_input!(attr as syn::parse::Nothing);
+    composition::models(parse_macro_input!(item as syn::ItemMod))
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+/// Marks an alias on an inherent method inside a [`macro@models`] module.
+#[proc_macro_attribute]
+pub fn function_alias(_: TokenStream, _: TokenStream) -> TokenStream {
+    quote!(::core::compile_error!("`function_alias` requires a `#[dbgmodel::models]` module");)
+        .into()
+}
+
 /// Extends a named debugger model, such as `Debugger.Models.Process`, with
 /// the annotated implementation's members:
 /// `#[dbgmodel::extend("Debugger.Models.Process")]`.
 ///
-/// Mark associated functions with `#[property]` or `#[method]`. Unless the
-/// `manual` option is given, the model is registered when the extension loads
-/// (see `dbgmodel::extension_entry!`) and unregistered when it unloads, and
-/// the generated `registered_model()` returns the live `ExtensionModel`.
-/// `create_dbgmodel_model(host)` creates an unregistered copy for code that
-/// registers models itself.
+/// Mark members with `#[property]` or `#[method]`. In a [`macro@models`]
+/// module, methods on the extension state may take `&self`. Standalone
+/// implementations use associated functions and `dbgmodel::extension_entry!`;
+/// `registered_model()` returns the live `ExtensionModel`. With `manual`,
+/// use `create_dbgmodel_model(host)` and register the result yourself.
 ///
 /// Member functions are ordinary Rust functions. Before their value
 /// parameters they may take, in any order, a `&Host` or `&mut Host`
@@ -81,7 +114,7 @@ fn expand_target(target: Target, attributes: TokenStream, item: TokenStream) -> 
         |input: syn::parse::ParseStream| TargetOptions::parse(target, input),
         attributes,
     )
-    .and_then(|options| expand_model(options, implementation))
+    .and_then(|options| expand_model(options, implementation, None))
     .unwrap_or_else(syn::Error::into_compile_error)
     .into()
 }
@@ -91,7 +124,9 @@ fn expand_target(target: Target, attributes: TokenStream, item: TokenStream) -> 
 /// Unless the `manual` option is given, the model is registered when the
 /// extension loads and unregistered when it unloads, and the generated
 /// `registered_model()` returns the live `TypedInstanceModel`, for example to
-/// create instances. `register_dbgmodel_instance_model(host)` creates a
+/// create instances. Automatic models implement `InstanceModel` and
+/// `BoxObject`: returning `Self` moves it into a new debugger instance.
+/// `register_dbgmodel_instance_model(host)` creates a
 /// separate copy for code that registers models itself. Members take `&self`
 /// (or `&mut self` for setters and mutating methods) and receive the Rust
 /// value stored on the DbgModel instance. After the receiver and before the
@@ -135,7 +170,7 @@ pub fn instance_model(attributes: TokenStream, item: TokenStream) -> TokenStream
     let attributes =
         parse_macro_input!(attributes with Punctuated::<Meta, Token![,]>::parse_terminated);
     let implementation = parse_macro_input!(item as ItemImpl);
-    expand_instance_model(attributes, implementation)
+    expand_instance_model(attributes, implementation, None)
         .unwrap_or_else(syn::Error::into_compile_error)
         .into()
 }
@@ -273,8 +308,19 @@ impl TargetOptions {
     }
 }
 
-fn expand_model(options: TargetOptions, mut implementation: ItemImpl) -> syn::Result<Tokens> {
+fn expand_model(
+    options: TargetOptions,
+    mut implementation: ItemImpl,
+    group: Option<&mut composition::Group>,
+) -> syn::Result<Tokens> {
     let target_name = &options.name;
+    let self_ty = implementation.self_ty.clone();
+    let grouped = group.is_some();
+    let owner = if grouped {
+        quote!(<#self_ty>)
+    } else {
+        quote!(Self)
+    };
     let signatures = signatures(&implementation);
     let mut registrations = Vec::new();
     for function in member_functions(&mut implementation) {
@@ -282,57 +328,53 @@ fn expand_model(options: TargetOptions, mut implementation: ItemImpl) -> syn::Re
         let condition = cfg_condition(&function.attrs)?;
         let signature = &function.sig;
         let shape = Shape::analyze(signature)?;
-        if let Some(receiver) = shape.receiver {
-            return Err(syn::Error::new_spanned(
-                receiver,
-                "extension model members must not take `self`; use `#[dbgmodel::instance_model]` for typed instance data",
-            ));
-        }
+        shape.check_extension_receiver(grouped)?;
         let name = options.exposed_name(signature);
         let member = options.member(&name);
         let registration = match kind {
             "property" => {
                 shape.expect_values(signature, 0, "property getters")?;
-                let get = box_result(&lift(&shape.call(signature, None, &[]), signature));
+                let get = box_result(&lift(
+                    &shape.extension_call(&owner, signature, &[]),
+                    signature,
+                ));
+                let getter = shape.callback(quote!(|__host, __context|), get);
                 setter_registration(
                     &signatures,
                     options.setter.as_ref(),
                     quote! {
-                        extension.add_read_only_property(#member, move |__host, __context| #get)?;
+                        extension.add_read_only_property(#member, #getter)?;
                     },
                     |setter_signature| {
                         let setter_shape = Shape::analyze(setter_signature)?;
-                        if setter_shape.receiver.is_some() {
-                            return Err(syn::Error::new_spanned(
-                                setter_signature,
-                                "extension model setters must not take `self`",
-                            ));
-                        }
+                        setter_shape.check_extension_receiver(grouped)?;
                         setter_shape.expect_values(setter_signature, 1, "property setters")?;
                         let set = discard(&lift(
-                            &setter_shape.call(setter_signature, None, &[unbox_value()]),
+                            &setter_shape.extension_call(
+                                &owner,
+                                setter_signature,
+                                &[unbox_value()],
+                            ),
                             setter_signature,
                         ));
-                        Ok(quote! {
-                            extension.add_property(
-                                #member,
-                                move |__host, __context| #get,
-                                move |__host, __context, __value| #set,
-                            )?;
-                        })
+                        let setter =
+                            setter_shape.callback(quote!(|__host, __context, __value|), set);
+                        Ok(quote! { extension.add_property(#member, #getter, #setter)?; })
                     },
                 )?
             }
             "method" => {
                 options.reject_setter()?;
                 let (arity, arguments) = method_arguments(&shape, &name);
-                let call = box_result(&lift(&shape.call(signature, None, &arguments), signature));
-                quote! {
-                    extension.add_method(#member, move |__host, __context, __arguments| {
-                        #arity
-                        #call
-                    })?;
-                }
+                let call = box_result(&lift(
+                    &shape.extension_call(&owner, signature, &arguments),
+                    signature,
+                ));
+                let callback = shape.callback(
+                    quote!(|__host, __context, __arguments|),
+                    quote!(#arity #call),
+                );
+                quote! { extension.add_method(#member, #callback)?; }
             }
             other => {
                 return Err(syn::Error::new_spanned(
@@ -354,32 +396,30 @@ fn expand_model(options: TargetOptions, mut implementation: ItemImpl) -> syn::Re
     }
 
     let create_body = if options.target == Target::Extend {
-        quote! {
-            let mut extension = ::dbgmodel::ExtensionModel::new(host, #target_name)?;
-            #(#registrations)*
-            ::core::result::Result::Ok(extension)
-        }
+        quote! { ::dbgmodel::ExtensionModel::new(host, #target_name)? }
     } else {
         let constructor = if options.target == Target::TypeModel {
             quote!(for_type_signature_model)
         } else {
             quote!(for_type_signature)
         };
-        implementation.items.push(parse_quote! {
-            /// The type signature named in the model attribute.
-            pub const TYPE_SIGNATURE: &'static str = #target_name;
-        });
-        implementation.items.push(parse_quote! {
-            /// Creates this model for `signatures` without registering it.
-            pub fn create_dbgmodel_model_for(
-                host: &::dbgmodel::Host<'_>,
-                signatures: &[::dbgmodel::TypeSignature],
-            ) -> ::core::result::Result<::dbgmodel::ExtensionModel, ::dbgmodel::Error> {
-                let mut extension = ::dbgmodel::ExtensionModel::#constructor(host, signatures)?;
-                #(#registrations)*
-                ::core::result::Result::Ok(extension)
-            }
-        });
+        if !grouped {
+            implementation.items.push(parse_quote! {
+                /// The type signature named in the model attribute.
+                pub const TYPE_SIGNATURE: &'static str = #target_name;
+            });
+            implementation.items.push(parse_quote! {
+                /// Creates this model for `signatures` without registering it.
+                pub fn create_dbgmodel_model_for(
+                    host: &::dbgmodel::Host<'_>,
+                    signatures: &[::dbgmodel::TypeSignature],
+                ) -> ::core::result::Result<::dbgmodel::ExtensionModel, ::dbgmodel::Error> {
+                    let mut extension = ::dbgmodel::ExtensionModel::#constructor(host, signatures)?;
+                    #(#registrations)*
+                    ::core::result::Result::Ok(extension)
+                }
+            });
+        }
         let signatures = if options.modules.is_empty() {
             quote! { [host.type_signature(#target_name, ::core::option::Option::None)?] }
         } else {
@@ -399,7 +439,31 @@ fn expand_model(options: TargetOptions, mut implementation: ItemImpl) -> syn::Re
                 )?),*
             ]}
         };
-        quote! { Self::create_dbgmodel_model_for(host, &#signatures) }
+        if grouped {
+            quote! { ::dbgmodel::ExtensionModel::#constructor(host, &#signatures)? }
+        } else {
+            quote! { Self::create_dbgmodel_model_for(host, &#signatures) }
+        }
+    };
+    if let Some(group) = group {
+        group.extension(
+            &implementation,
+            quote! {
+                let mut extension = #create_body;
+                #(#registrations)*
+            },
+        )?;
+        group.aliases(&mut implementation)?;
+        return Ok(quote!(#implementation));
+    }
+    let create_body = if options.target == Target::Extend {
+        quote! {
+            let mut extension = #create_body;
+            #(#registrations)*
+            ::core::result::Result::Ok(extension)
+        }
+    } else {
+        create_body
     };
     implementation.items.push(parse_quote! {
         /// Creates this model without registering it.
@@ -409,7 +473,6 @@ fn expand_model(options: TargetOptions, mut implementation: ItemImpl) -> syn::Re
             #create_body
         }
     });
-    let self_ty = implementation.self_ty.clone();
     let automatic = automatic_registration(
         &mut implementation,
         options.manual,
@@ -434,12 +497,7 @@ fn automatic_registration(
     if manual {
         return Ok(Tokens::new());
     }
-    if !implementation.generics.params.is_empty() {
-        return Err(syn::Error::new_spanned(
-            &implementation.generics,
-            "generic models must use the `manual` option",
-        ));
-    }
+    composition::require_concrete(implementation)?;
     let self_ty = implementation.self_ty.clone();
     let condition = cfg_condition(&implementation.attrs)?;
     let slot = quote!(::dbgmodel::__private::RegistrationSlot<#registration>);
@@ -483,6 +541,7 @@ fn automatic_registration(
 fn expand_instance_model(
     attributes: Punctuated<Meta, Token![,]>,
     mut implementation: ItemImpl,
+    group: Option<&mut composition::Group>,
 ) -> syn::Result<Tokens> {
     let mut model_name = None;
     let mut use_display_trait = false;
@@ -613,7 +672,7 @@ fn expand_instance_model(
                     quote! {
                         model.add_iterable(move |__host, __context, __data| {
                             ::core::iter::IntoIterator::into_iter(#value?)
-                                .map(|__item| ::dbgmodel::BoxObject::box_object(&__item, __host))
+                                .map(|__item| ::dbgmodel::BoxObject::box_object(__item, __host))
                                 .collect()
                         })?;
                     }
@@ -737,7 +796,7 @@ fn expand_instance_model(
                 #[cfg(not(#has_constructor))]
                 ::core::compile_error!("`#[deconstructor]` requires an enabled `#[constructor]`");
                 model.add_deconstructor(move |__host, __context, __data| {
-                    ::dbgmodel::__private::BoxValues::box_values(&#value?, __host)
+                    ::dbgmodel::__private::BoxValues::box_values(#value?, __host)
                 })?;
             }
         }
@@ -774,13 +833,39 @@ fn expand_instance_model(
         }
     });
     let self_ty = implementation.self_ty.clone();
-    let automatic = automatic_registration(
-        &mut implementation,
-        manual,
-        quote!(::dbgmodel::TypedInstanceModel<#self_ty>),
-        quote!((<#self_ty>::register_dbgmodel_instance_model(host)?, ::core::result::Result::Ok(()))),
-    )?;
-    Ok(quote!(#implementation #automatic))
+    if manual {
+        return Ok(quote!(#implementation));
+    }
+    let boxing = instance_boxing(&self_ty, &cfg_condition(&implementation.attrs)?);
+    let automatic = if let Some(group) = group {
+        composition::require_concrete(&implementation)?;
+        group.instance(&implementation)?
+    } else {
+        automatic_registration(
+            &mut implementation,
+            false,
+            quote!(::dbgmodel::TypedInstanceModel<#self_ty>),
+            quote!((<#self_ty>::register_dbgmodel_instance_model(host)?, ::core::result::Result::Ok(()))),
+        )?
+    };
+    Ok(quote!(#implementation #automatic #boxing))
+}
+
+fn instance_boxing(ty: &Type, condition: &Tokens) -> Tokens {
+    quote! {
+        #[cfg(#condition)]
+        impl ::dbgmodel::InstanceModel for #ty {
+            fn registered_model() -> ::core::result::Result<::std::rc::Rc<::dbgmodel::TypedInstanceModel<Self>>, ::dbgmodel::Error> {
+                Self::registered_model()
+            }
+        }
+        #[cfg(#condition)]
+        impl ::dbgmodel::BoxObject for #ty {
+            fn box_object(self, host: &::dbgmodel::Host<'_>) -> ::core::result::Result<::dbgmodel::Object, ::dbgmodel::Error> {
+                host.create_instance(self)
+            }
+        }
+    }
 }
 
 #[derive(Default)]
@@ -1004,7 +1089,44 @@ impl<'a> Shape<'a> {
         }
     }
 
+    fn check_extension_receiver(&self, grouped: bool) -> syn::Result<()> {
+        if let Some(receiver) = self.receiver {
+            if !grouped || self.is_mutable() {
+                return Err(syn::Error::new_spanned(receiver,
+                    "extension receivers require `&self` on the extension state inside `#[dbgmodel::models]`"));
+            }
+        }
+        Ok(())
+    }
+
+    fn callback(&self, parameters: Tokens, body: Tokens) -> Tokens {
+        if self.receiver.is_none() {
+            return quote!(move #parameters { #body });
+        }
+        quote! {{
+            let __weak = ::std::rc::Rc::downgrade(__state);
+            move #parameters {
+                let __receiver = __weak.upgrade().ok_or_else(|| ::dbgmodel::Error::failed("extension state is no longer available"))?;
+                #body
+            }
+        }}
+    }
+
+    fn extension_call(&self, owner: &Tokens, signature: &Signature, values: &[Tokens]) -> Tokens {
+        self.call_on(owner, signature, Some(quote!(&*__receiver)), values)
+    }
+
     fn call(&self, signature: &Signature, data: Option<Tokens>, values: &[Tokens]) -> Tokens {
+        self.call_on(&quote!(Self), signature, data, values)
+    }
+
+    fn call_on(
+        &self,
+        owner: &Tokens,
+        signature: &Signature,
+        data: Option<Tokens>,
+        values: &[Tokens],
+    ) -> Tokens {
         let function = &signature.ident;
         let mut arguments = Vec::new();
         if self.receiver.is_some() {
@@ -1024,7 +1146,7 @@ impl<'a> Shape<'a> {
             });
         }
         arguments.extend(values.iter().cloned());
-        quote!(Self::#function(#(#arguments),*))
+        quote!(#owner::#function(#(#arguments),*))
     }
 }
 
@@ -1091,7 +1213,7 @@ fn lift(call: &Tokens, signature: &Signature) -> Tokens {
 fn box_result(lifted: &Tokens) -> Tokens {
     quote! {{
         let __result = #lifted?;
-        ::dbgmodel::BoxObject::box_object(&__result, &*__host)
+        ::dbgmodel::BoxObject::box_object(__result, &*__host)
     }}
 }
 
@@ -1252,6 +1374,10 @@ fn doc_summary(attributes: &[Attribute]) -> Option<LitStr> {
 }
 
 fn member_attribute_name(attribute: &Attribute) -> Option<&'static str> {
+    attribute_name(attribute, MEMBER_ATTRIBUTES)
+}
+
+fn attribute_name(attribute: &Attribute, names: &[&'static str]) -> Option<&'static str> {
     let segments = &attribute.path().segments;
     let last = segments.last()?;
     let qualified = match segments.len() {
@@ -1262,10 +1388,7 @@ fn member_attribute_name(attribute: &Attribute) -> Option<&'static str> {
     if !qualified {
         return None;
     }
-    MEMBER_ATTRIBUTES
-        .iter()
-        .copied()
-        .find(|name| last.ident == name)
+    names.iter().copied().find(|name| last.ident == name)
 }
 
 fn string_value(meta: &Meta) -> syn::Result<LitStr> {

@@ -279,10 +279,15 @@ impl IDataModelConcept_Impl for DataModelConceptObject_Impl {
         matching_type_signature: Ref<IDebugHostTypeSignature>,
         wildcard_matches: Ref<IDebugHostSymbolEnumerator>,
     ) -> windows_core::Result<()> {
-        let inner = self.inner.get()?;
-        let signature = matching_type_signature.cloned().map(HostTypeSignature);
-        let matches = wildcard_matches.cloned().map(HostSymbolEnumerator);
-        inner.initialize_object(object(&model_object)?, signature.as_ref(), matches.as_ref())
+        self.inner.get()?.initialize_object(
+            object(&model_object)?,
+            matching_type_signature
+                .as_ref()
+                .map(HostTypeSignature::from_ref),
+            wildcard_matches
+                .as_ref()
+                .map(HostSymbolEnumerator::from_ref),
+        )
     }
 
     fn GetName(&self) -> windows_core::Result<BSTR> {

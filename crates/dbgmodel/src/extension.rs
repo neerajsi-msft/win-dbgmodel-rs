@@ -15,11 +15,31 @@ const EXTENSION_INITIALIZED: u8 = 2;
 const EXTENSION_UNINITIALIZING: u8 = 3;
 const EXTENSION_CLEANUP_PENDING: u8 = 4;
 
+struct Loaded {
+    session: Rc<Session>,
+    detach: fn(&Host<'_>) -> Result<(), Error>,
+}
+
 thread_local! {
     /// The session acquired by `DebugExtensionInitialize`, kept for
     /// `DebugExtensionUninitialize`, which receives no context. Only the
     /// export glue reads it; everything else receives a `Host`.
-    static EXTENSION_SESSION: Cell<Option<std::rc::Rc<Session>>> = const { Cell::new(None) };
+    static EXTENSION_SESSION: Cell<Option<Loaded>> = const { Cell::new(None) };
+}
+
+/// An extension's application state. Derive [`macro@crate::Extension`] to
+/// generate the exports and compose the declared model modules.
+pub trait Extension: Sized + 'static {
+    /// Constructs the state before model registration.
+    fn initialize(host: &mut Host<'_>) -> Result<Self, Error>;
+}
+
+/// Access to a module's typed registrations in the current extension.
+#[doc(hidden)]
+pub trait RegisteredModule: Sized {
+    type State: Extension;
+
+    fn registrations() -> Result<Rc<Self>, Error>;
 }
 
 /// A model registered automatically when the extension loads.
@@ -27,12 +47,14 @@ thread_local! {
 /// The model attributes add one of these to [`MODELS`] unless the model is
 /// marked `manual`.
 #[doc(hidden)]
+#[cfg(feature = "linkme")]
 pub struct ModelEntry {
     pub register: fn(&Host<'_>) -> Result<(), Error>,
     pub unregister: fn(&Host<'_>) -> Result<(), Error>,
 }
 
 #[doc(hidden)]
+#[cfg(feature = "linkme")]
 #[allow(unsafe_code)]
 #[linkme::distributed_slice]
 pub static MODELS: [ModelEntry];
@@ -42,7 +64,6 @@ pub static MODELS: [ModelEntry];
 pub struct RegistrationSlot<R>(RefCell<Option<Rc<R>>>);
 
 impl<R> RegistrationSlot<R> {
-    #[allow(clippy::new_without_default)]
     pub const fn new() -> Self {
         Self(RefCell::new(None))
     }
@@ -63,23 +84,35 @@ impl<R> RegistrationSlot<R> {
         let registration = self.0.borrow().clone();
         if let Some(registration) = registration {
             unregister(&registration)?;
-            self.0.replace(None);
+            drop(self.0.replace(None));
         }
         Ok(())
     }
 }
 
-fn register_models(host: &Host<'_>) -> Result<(), Error> {
+impl<R> Default for RegistrationSlot<R> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(feature = "linkme")]
+pub fn register_models(host: &Host<'_>) -> Result<(), Error> {
     for entry in MODELS {
         (entry.register)(host)?;
     }
     Ok(())
 }
 
-fn unregister_models(host: &Host<'_>) -> Result<(), Error> {
+#[cfg(feature = "linkme")]
+pub fn unregister_models(host: &Host<'_>) -> Result<(), Error> {
+    cleanup(MODELS.iter().rev().map(|entry| (entry.unregister)(host)))
+}
+
+pub fn cleanup(results: impl IntoIterator<Item = Result<(), Error>>) -> Result<(), Error> {
     let mut error: Option<Error> = None;
-    for entry in MODELS.iter().rev() {
-        if let Err(failure) = (entry.unregister)(host) {
+    for result in results {
+        if let Err(failure) = result {
             if let Some(error) = &mut error {
                 error.append_context(failure);
             } else {
@@ -121,10 +154,10 @@ fn teardown<T>(
 
 fn detach_models(expected: u8, uninitialize: impl FnOnce(&mut Host<'_>)) -> Result<(), Error> {
     EXTENSION_SESSION.with(|slot| {
-        teardown(&EXTENSION_STATE, slot, expected, |session| {
-            let mut host = Host::new(session);
+        teardown(&EXTENSION_STATE, slot, expected, |loaded| {
+            let mut host = Host::new(&loaded.session);
             uninitialize(&mut host);
-            unregister_models(&host)
+            (loaded.detach)(&host)
         })
     })
 }
@@ -132,6 +165,7 @@ fn detach_models(expected: u8, uninitialize: impl FnOnce(&mut Host<'_>)) -> Resu
 pub(crate) fn initialize_extension(
     initialize: impl FnOnce(&mut Host<'_>) -> Result<(), Error>,
     uninitialize: impl FnOnce(&mut Host<'_>),
+    detach: fn(&Host<'_>) -> Result<(), Error>,
 ) -> Result<(), Error> {
     EXTENSION_STATE
         .compare_exchange(
@@ -150,9 +184,8 @@ pub(crate) fn initialize_extension(
         }
     };
 
-    let result =
-        register_models(&Host::new(&session)).and_then(|()| initialize(&mut Host::new(&session)));
-    EXTENSION_SESSION.with(|slot| slot.set(Some(session)));
+    let result = initialize(&mut Host::new(&session));
+    EXTENSION_SESSION.with(|slot| slot.set(Some(Loaded { session, detach })));
     match result {
         Ok(()) => {
             EXTENSION_STATE.store(EXTENSION_INITIALIZED, Ordering::Release);
@@ -194,8 +227,11 @@ pub(crate) fn extension_can_unload() -> windows_core::HRESULT {
 
 #[doc(hidden)]
 pub mod __private {
-    pub use super::{ModelEntry, RegistrationSlot, MODELS};
+    pub use super::{cleanup, RegisteredModule, RegistrationSlot};
+    #[cfg(feature = "linkme")]
+    pub use super::{register_models, unregister_models, ModelEntry, MODELS};
     pub use crate::macro_support::{check_arity, unbox_argument, BoxValues, IntoComparison};
+    #[cfg(feature = "linkme")]
     pub use linkme;
     pub use windows::Win32::Foundation::{E_INVALIDARG, S_OK};
 
@@ -206,8 +242,9 @@ pub mod __private {
     pub unsafe fn initialize_extension(
         initialize: impl FnOnce(&mut crate::Host<'_>) -> Result<(), crate::Error>,
         uninitialize: impl FnOnce(&mut crate::Host<'_>),
+        detach: fn(&crate::Host<'_>) -> Result<(), crate::Error>,
     ) -> Result<(), crate::Error> {
-        crate::extension::initialize_extension(initialize, uninitialize)
+        crate::extension::initialize_extension(initialize, uninitialize, detach)
     }
 
     /// # Safety
@@ -225,10 +262,11 @@ pub mod __private {
 
 /// Defines the DbgEng extension exports.
 ///
-/// `extension_entry!()` is enough for most extensions: every model declared
+/// With the default `linkme` feature, `extension_entry!()` registers every
+/// standalone model declared
 /// with `#[dbgmodel::extend]`, `#[dbgmodel::type_model]`,
-/// `#[dbgmodel::type_extension]`, or `#[dbgmodel::instance_model]` is
-/// registered when the extension loads and unregistered, newest first, when
+/// `#[dbgmodel::type_extension]`, or `#[dbgmodel::instance_model]` when the
+/// extension loads. Models are unregistered, newest first, when
 /// it unloads or if loading fails. Models marked `manual` are left to the
 /// extension.
 ///
@@ -254,6 +292,7 @@ macro_rules! extension_entry {
     (@parse [$($initialize:path)?] [$($uninitialize:path)?] [$($notify:path)?]) => {
         $crate::extension_entry!(@exports
             initialize = |host: &mut $crate::Host<'_>| -> ::core::result::Result<(), $crate::Error> {
+                $crate::__private::register_models(host)?;
                 $( $initialize(host)?; )?
                 let _ = host;
                 ::core::result::Result::Ok(())
@@ -261,7 +300,8 @@ macro_rules! extension_entry {
             uninitialize = |host: &mut $crate::Host<'_>| {
                 $( $uninitialize(host); )?
                 let _ = host;
-            }
+            },
+            detach = $crate::__private::unregister_models
             $(, notify = $notify)?
         );
     };
@@ -274,7 +314,7 @@ macro_rules! extension_entry {
     (@parse [$($i:path)?] [$($u:path)?] [$($n:path)?] notify = $value:path $(, $($rest:tt)*)?) => {
         $crate::extension_entry!(@parse [$($i)?] [$($u)?] [$value] $($($rest)*)?);
     };
-    (@exports initialize = $initialize:expr, uninitialize = $uninitialize:expr $(, notify = $notify:path)?) => {
+    (@exports initialize = $initialize:expr, uninitialize = $uninitialize:expr, detach = $detach:expr $(, notify = $notify:path)?) => {
         #[no_mangle]
         pub unsafe extern "system" fn DebugExtensionInitialize(
             version: *mut u32,
@@ -288,7 +328,7 @@ macro_rules! extension_entry {
                 *flags = 0;
             }
             match unsafe {
-                $crate::__private::initialize_extension($initialize, $uninitialize)
+                $crate::__private::initialize_extension($initialize, $uninitialize, $detach)
             } {
                 Ok(()) => $crate::__private::S_OK,
                 Err(error) => {

@@ -36,12 +36,31 @@ pub use iter::{IteratedObject, Key, KeyEnumerator, ModelIterator, RawEnumerator,
 ///     object.get_key("Name") // error: no method `get_key` on `&Object`
 /// }
 /// ```
+#[repr(transparent)]
 #[derive(Clone)]
 pub struct Object(ModelObject);
 
 impl Object {
     pub(crate) fn from_sys(object: ModelObject) -> Self {
         Self(object)
+    }
+
+    pub(crate) fn from_sys_ref(object: &ModelObject) -> &Self {
+        &Self::from_sys_slice(std::slice::from_ref(object))[0]
+    }
+
+    #[allow(unsafe_code)]
+    pub(crate) fn from_sys_slice(objects: &[ModelObject]) -> &[Self] {
+        // SAFETY: Object is transparent over ModelObject with no additional
+        // invariants. The slice borrows the same handles for the same lifetime.
+        unsafe { std::slice::from_raw_parts(objects.as_ptr().cast(), objects.len()) }
+    }
+
+    #[allow(unsafe_code)]
+    fn as_sys_slice(objects: &[Self]) -> &[ModelObject] {
+        // SAFETY: Object is transparent over ModelObject. The shared view
+        // preserves the length and cannot outlive the original slice.
+        unsafe { std::slice::from_raw_parts(objects.as_ptr().cast(), objects.len()) }
     }
 
     pub(crate) fn as_sys(&self) -> &ModelObject {
@@ -199,19 +218,21 @@ impl Object {
 
     /// Returns the parent models and their optional context adjustors.
     pub fn parent_models(&self) -> Result<Vec<(Self, Option<Self>)>, Error> {
+        self.iter_parent_models()?.collect()
+    }
+
+    pub(crate) fn iter_parent_models(
+        &self,
+    ) -> Result<impl Iterator<Item = Result<(Self, Option<Self>), Error>> + '_, Error> {
         let count = self.0.number_of_parent_models().map_err(|error| {
             Error::from_windows("IModelObject::GetNumberOfParentModels failed", error)
         })?;
-        (0..count)
-            .map(|index| {
-                self.0
-                    .parent_model(index)
-                    .map(|(model, context)| (Self(model), context.map(Self)))
-                    .map_err(|error| {
-                        Error::from_windows("IModelObject::GetParentModel failed", error)
-                    })
-            })
-            .collect()
+        Ok((0..count).map(|index| {
+            self.0
+                .parent_model(index)
+                .map(|(model, context)| (Self(model), context.map(Self)))
+                .map_err(|error| Error::from_windows("IModelObject::GetParentModel failed", error))
+        }))
     }
 
     /// Returns the host context the object belongs to.
@@ -245,11 +266,6 @@ impl Object {
     }
 }
 
-/// Clones the sys wrappers of `objects` for a call that takes a wrapper slice.
-pub(crate) fn sys_objects(objects: &[Object]) -> Vec<ModelObject> {
-    objects.iter().map(|object| object.0.clone()).collect()
-}
-
 impl AsRef<Object> for Object {
     fn as_ref(&self) -> &Object {
         self
@@ -264,7 +280,7 @@ impl AsRef<Object> for Object {
 ///
 /// ```no_run
 /// # fn f(host: &dbgmodel::Host<'_>, context: &dbgmodel::Object) -> Result<(), dbgmodel::Error> {
-/// let first = context.with(host).get_key("Threads")?.index(&[host.box_value(&0u64)?])?;
+/// let first = context.with(host).get_key("Threads")?.index(&[host.box_value(0u64)?])?;
 /// let stored: dbgmodel::Object = first.detach();
 /// # Ok(()) }
 /// ```
@@ -467,7 +483,7 @@ impl<'h> ObjectRef<'h> {
             Error::from_windows("reading the IModelMethod of a method object failed", error)
         })?;
         method
-            .call(&instance.0, &sys_objects(arguments))
+            .call(&instance.0, Object::as_sys_slice(arguments))
             .map(|value| self.bind(value))
             .map_err(|error| Error::from_model("IModelMethod::Call failed", error))
     }
@@ -481,7 +497,7 @@ impl<'h> ObjectRef<'h> {
     pub fn index(&self, indexers: &[Object]) -> Result<Self, Error> {
         let indexable = self.indexable_concept(indexers)?;
         indexable
-            .get_at(self.sys(), &sys_objects(indexers))
+            .get_at(self.sys(), Object::as_sys_slice(indexers))
             .map(|value| self.bind(value))
             .map_err(|error| Error::from_model("IIndexableConcept::GetAt failed", error))
     }
@@ -493,7 +509,7 @@ impl<'h> ObjectRef<'h> {
     ) -> Result<(Self, Option<Metadata>), Error> {
         let indexable = self.indexable_concept(indexers)?;
         indexable
-            .get_at_with_metadata(self.sys(), &sys_objects(indexers))
+            .get_at_with_metadata(self.sys(), Object::as_sys_slice(indexers))
             .map(|(object, metadata)| (self.bind(object), metadata.map(Metadata::from_sys)))
             .map_err(|error| Error::from_model("IIndexableConcept::GetAt failed", error))
     }
@@ -502,7 +518,7 @@ impl<'h> ObjectRef<'h> {
     pub fn set_index(&self, indexers: &[Object], value: &Object) -> Result<(), Error> {
         let indexable = self.indexable_concept(indexers)?;
         indexable
-            .set_at(self.sys(), &sys_objects(indexers), &value.0)
+            .set_at(self.sys(), Object::as_sys_slice(indexers), &value.0)
             .map_err(|error| Error::from_windows("IIndexableConcept::SetAt failed", error))
     }
 
@@ -615,7 +631,7 @@ impl<'h> ObjectRef<'h> {
     pub fn construct_instance(&self, arguments: &[Object]) -> Result<Self, Error> {
         let concept = self.concept::<ConstructableConcept>()?;
         concept
-            .create_instance(&sys_objects(arguments))
+            .create_instance(Object::as_sys_slice(arguments))
             .map(|value| self.bind(value))
             .map_err(|error| {
                 Error::from_windows("IConstructableConcept::CreateInstance failed", error)

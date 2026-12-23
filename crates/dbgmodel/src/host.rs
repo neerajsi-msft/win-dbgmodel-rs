@@ -317,17 +317,17 @@ impl Host<'_> {
 
     /// Returns the current session object.
     pub fn current_session(&self) -> Result<ObjectRef<'_>, Error> {
-        self.session_of(&self.box_value(&HostContext::current(self)?)?)
+        self.session_of(&self.box_value(HostContext::current(self)?)?)
     }
 
     /// Returns the current process object.
     pub fn current_process(&self) -> Result<ObjectRef<'_>, Error> {
-        self.process_of(&self.box_value(&HostContext::current(self)?)?)
+        self.process_of(&self.box_value(HostContext::current(self)?)?)
     }
 
     /// Returns the current thread object.
     pub fn current_thread(&self) -> Result<ObjectRef<'_>, Error> {
-        self.thread_of(&self.box_value(&HostContext::current(self)?)?)
+        self.thread_of(&self.box_value(HostContext::current(self)?)?)
     }
 
     pub fn create_typed_object(

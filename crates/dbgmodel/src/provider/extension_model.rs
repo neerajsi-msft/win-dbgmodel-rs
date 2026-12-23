@@ -3,7 +3,7 @@ use std::rc::Rc;
 use dbgmodel_sys::{provider as sys_provider, ModelObject, ModelResult};
 use windows::Win32::Foundation::E_NOTIMPL;
 
-use super::registration::Registrations;
+use super::registration::{Registration, Registrations};
 use super::Member;
 use crate::host::Session;
 use crate::{Error, Host, Object, TypeSignature};
@@ -40,7 +40,7 @@ struct ClosurePropertyAccessor {
 impl sys_provider::PropertyAccessor for ClosurePropertyAccessor {
     fn get_value(&self, context: &ModelObject) -> windows_core::Result<ModelObject> {
         let mut host = Host::new(&self.session);
-        (self.getter)(&mut host, &Object::from_sys(context.clone()))
+        (self.getter)(&mut host, Object::from_sys_ref(context))
             .map(Object::into_sys)
             .map_err(|error| error.as_windows_error())
     }
@@ -53,8 +53,8 @@ impl sys_provider::PropertyAccessor for ClosurePropertyAccessor {
         let mut host = Host::new(&self.session);
         setter(
             &mut host,
-            &Object::from_sys(context.clone()),
-            &Object::from_sys(value.clone()),
+            Object::from_sys_ref(context),
+            Object::from_sys_ref(value),
         )
         .map_err(|error| error.as_windows_error())
     }
@@ -68,7 +68,7 @@ struct ClosureMethod {
 impl sys_provider::ModelMethod for ClosureMethod {
     fn call(&self, context: &ModelObject, arguments: &[ModelObject]) -> ModelResult<ModelObject> {
         invoke(&self.session, arguments, |host, args| {
-            (self.callback)(host, &Object::from_sys(context.clone()), args)
+            (self.callback)(host, Object::from_sys_ref(context), args)
         })
     }
 }
@@ -78,18 +78,31 @@ fn invoke(
     arguments: &[ModelObject],
     callback: impl FnOnce(&mut Host<'_>, &[Object]) -> Result<Object, Error>,
 ) -> ModelResult<ModelObject> {
-    let arguments = arguments
-        .iter()
-        .cloned()
-        .map(Object::from_sys)
-        .collect::<Vec<_>>();
     let mut host = Host::new(session);
-    callback(&mut host, &arguments)
+    callback(&mut host, Object::from_sys_slice(arguments))
         .map(Object::into_sys)
         .map_err(|error| error.into_method_error(&host))
 }
 
 impl Host<'_> {
+    /// Registers a standalone callback as both `@$name(...)` and `!name`.
+    /// Keep the returned guard alive for as long as the alias should exist.
+    pub fn register_function_alias(
+        &self,
+        name: &str,
+        function: impl Fn(&mut Host<'_>, &[Object]) -> Result<Object, Error> + 'static,
+    ) -> Result<FunctionAlias, Error> {
+        let function = self.function_object(function)?;
+        let alias = FunctionAlias {
+            name: name.to_owned(),
+            session: self.session(),
+            registration: Registration::default(),
+        };
+        self.create_function_alias(name, &function)?;
+        alias.registration.activate();
+        Ok(alias)
+    }
+
     /// Boxes a standalone callback for [`Host::create_function_alias`].
     /// An alias has no instance; the callback receives only its host and arguments.
     pub fn function_object(
@@ -100,6 +113,30 @@ impl Host<'_> {
         let method =
             sys_provider::function_object(move |arguments| invoke(&session, arguments, &function));
         self.method_object(&method)
+    }
+}
+
+/// An owning function alias registration. Dropping it removes the alias.
+#[must_use = "dropping the registration removes the alias"]
+pub struct FunctionAlias {
+    name: String,
+    session: Rc<Session>,
+    registration: Registration,
+}
+
+impl FunctionAlias {
+    /// Detaches the alias. A failed removal can be retried.
+    pub fn unregister(&self, host: &Host<'_>) -> Result<(), Error> {
+        self.registration
+            .remove(|| host.destroy_function_alias(&self.name))
+    }
+}
+
+impl Drop for FunctionAlias {
+    fn drop(&mut self) {
+        if let Err(error) = self.unregister(&Host::new(&self.session)) {
+            eprintln!("failed to remove function alias {}: {error}", self.name);
+        }
     }
 }
 

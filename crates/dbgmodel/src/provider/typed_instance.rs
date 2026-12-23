@@ -19,7 +19,7 @@ use crate::host::Session;
 use crate::{BoxObject, Error, Host, Metadata, ModelCell, Object, UnboxArguments, UnboxObject};
 
 type InstanceConstructor = dyn Fn(&mut Host<'_>, &[Object]) -> Result<Object, Error> + 'static;
-type IterableGenerator = dyn Fn(&Host<'_>, Object) -> Result<sys_concepts::ModelIterator, Error>;
+type IterableGenerator = dyn Fn(&Host<'_>, &Object) -> Result<sys_concepts::ModelIterator, Error>;
 type IteratorFactory<I> = dyn Fn(&Host<'_>) -> Result<I, Error>;
 type IndexGetter = dyn Fn(&mut Host<'_>, &Object, &[Object]) -> Result<Object, Error> + 'static;
 type IndexSetter =
@@ -91,19 +91,14 @@ struct LazyModelIterator<I> {
     cursor: RefCell<Option<I>>,
 }
 
-fn object(raw: &ModelObject) -> Object {
-    Object::from_sys(raw.clone())
-}
-
-fn objects(raw: &[ModelObject]) -> Vec<Object> {
-    raw.iter().map(object).collect()
-}
-
 impl sys_provider::ConstructableConcept for TypedInstanceConstructor {
     fn create_instance(&self, arguments: &[ModelObject]) -> windows_core::Result<ModelObject> {
-        (self.constructor)(&mut Host::new(&self.session), &objects(arguments))
-            .map(Object::into_sys)
-            .map_err(|error| error.as_windows_error())
+        (self.constructor)(
+            &mut Host::new(&self.session),
+            Object::from_sys_slice(arguments),
+        )
+        .map(Object::into_sys)
+        .map_err(|error| error.as_windows_error())
     }
 }
 
@@ -116,7 +111,7 @@ impl sys_provider::DeconstructableConcept for TypedInstanceDeconstructor {
         &self,
         context: &ModelObject,
     ) -> windows_core::Result<Vec<ModelObject>> {
-        (self.deconstructor)(&mut Host::new(&self.session), &object(context))
+        (self.deconstructor)(&mut Host::new(&self.session), Object::from_sys_ref(context))
             .map(|values| values.into_iter().map(Object::into_sys).collect())
             .map_err(|error| error.as_windows_error())
     }
@@ -131,7 +126,7 @@ impl sys_provider::IterableConcept for TypedIterableConcept {
         &self,
         context: &ModelObject,
     ) -> windows_core::Result<sys_concepts::ModelIterator> {
-        (self.generator)(&Host::new(&self.session), object(context))
+        (self.generator)(&Host::new(&self.session), Object::from_sys_ref(context))
             .map_err(|error| error.as_windows_error())
     }
 }
@@ -206,11 +201,14 @@ impl sys_provider::ModelIterator for TypedModelIterator {
 }
 
 impl TypedIndexableConcept {
-    fn check_dimensions(&self, indexers: &[ModelObject]) -> windows_core::Result<Vec<Object>> {
+    fn check_dimensions<'a>(
+        &self,
+        indexers: &'a [ModelObject],
+    ) -> windows_core::Result<&'a [Object]> {
         if u64::try_from(indexers.len()).ok() != Some(self.dimensionality) {
             return Err(windows_core::Error::from_hresult(E_INVALIDARG));
         }
-        Ok(objects(indexers))
+        Ok(Object::from_sys_slice(indexers))
     }
 }
 
@@ -225,9 +223,13 @@ impl sys_provider::IndexableConcept for TypedIndexableConcept {
         indexers: &[ModelObject],
     ) -> ModelResult<(ModelObject, Option<KeyStore>)> {
         let indexers = self.check_dimensions(indexers)?;
-        (self.getter)(&mut Host::new(&self.session), &object(context), &indexers)
-            .map(|value| (value.into_sys(), None))
-            .map_err(Error::into_model_error)
+        (self.getter)(
+            &mut Host::new(&self.session),
+            Object::from_sys_ref(context),
+            indexers,
+        )
+        .map(|value| (value.into_sys(), None))
+        .map_err(Error::into_model_error)
     }
 
     fn set_at(
@@ -243,9 +245,9 @@ impl sys_provider::IndexableConcept for TypedIndexableConcept {
         let indexers = self.check_dimensions(indexers)?;
         setter(
             &mut Host::new(&self.session),
-            &object(context),
-            &indexers,
-            &object(value),
+            Object::from_sys_ref(context),
+            indexers,
+            Object::from_sys_ref(value),
         )
         .map_err(|error| error.as_windows_error())
     }
@@ -257,11 +259,10 @@ impl sys_provider::StringDisplayableConcept for TypedStringDisplayableConcept {
         context: &ModelObject,
         metadata: Option<&KeyStore>,
     ) -> windows_core::Result<String> {
-        let metadata = metadata.cloned().map(Metadata::from_sys);
         (self.display_string)(
             &mut Host::new(&self.session),
-            &object(context),
-            metadata.as_ref(),
+            Object::from_sys_ref(context),
+            metadata.map(Metadata::from_sys_ref),
         )
         .map_err(|error| error.as_windows_error())
     }
@@ -275,8 +276,8 @@ impl sys_provider::EquatableConcept for TypedEquatableConcept {
     ) -> windows_core::Result<bool> {
         (self.are_equal)(
             &mut Host::new(&self.session),
-            &object(context),
-            &object(other),
+            Object::from_sys_ref(context),
+            Object::from_sys_ref(other),
         )
         .map_err(|error| error.as_windows_error())
     }
@@ -290,8 +291,8 @@ impl sys_provider::ComparableConcept for TypedComparableConcept {
     ) -> windows_core::Result<i32> {
         (self.compare)(
             &mut Host::new(&self.session),
-            &object(context),
-            &object(other),
+            Object::from_sys_ref(context),
+            Object::from_sys_ref(other),
         )
         .map_err(|error| error.as_windows_error())
     }
@@ -314,7 +315,8 @@ fn typed_instance_value<T: 'static>(
     instance: &Object,
     model_id: u64,
 ) -> Result<Rc<ModelCell<T>>, Error> {
-    for (model, _) in instance.parent_models()? {
+    for parent in instance.iter_parent_models()? {
+        let (model, _) = parent?;
         let context = match instance.as_sys().context_for_data_model(model.as_sys()) {
             Ok(context) => context,
             Err(error) if error.code() == E_FAIL || error.code() == E_NOINTERFACE => continue,
@@ -618,8 +620,8 @@ impl<T: 'static> TypedInstanceModel<T> {
     ) -> Result<(), Error> {
         let model_id = self.context.model_id;
         self.set_iterable_concept(move |host, instance| {
-            let values = read(host, &instance, model_id, |value| {
-                generator(host, &instance, value)
+            let values = read(host, instance, model_id, |value| {
+                generator(host, instance, value)
             })?;
             Ok(TypedModelIterator {
                 values,
@@ -654,6 +656,7 @@ impl<T: 'static> TypedInstanceModel<T> {
         let factory = Rc::new(factory);
         self.set_iterable_concept(move |host, instance| {
             let factory = Rc::clone(&factory);
+            let instance = instance.clone();
             let restart = move |host: &Host<'_>| {
                 read(host, &instance, model_id, |value| {
                     factory(host, &instance, value)
@@ -670,7 +673,7 @@ impl<T: 'static> TypedInstanceModel<T> {
 
     fn set_iterable_concept<I: sys_provider::ModelIterator>(
         &self,
-        create: impl Fn(&Host<'_>, Object) -> Result<I, Error> + 'static,
+        create: impl Fn(&Host<'_>, &Object) -> Result<I, Error> + 'static,
     ) -> Result<(), Error> {
         let concept = sys_provider::iterable_concept_object(Rc::new(TypedIterableConcept {
             session: Rc::clone(&self.context.session),

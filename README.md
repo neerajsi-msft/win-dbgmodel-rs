@@ -74,7 +74,13 @@ numbers, booleans, host contexts, `Object`, and `Intrinsic` have conversions.
 as `Option::None` or `Intrinsic::Empty`, depending on the requested type.
 You can implement the traits for your own types.
 
-Use `Host::box_value` to box and `Object::unbox` to unbox. Built-in scalar,
+`Host::box_value` takes its argument by value. Pass `host.box_value(42u64)`
+or `host.box_value("hello")`. Boxing an `Object` transfers its handle; use
+`host.box_value(object.clone())` to retain it. There is no conversion from
+`&Object`. Boxing an `ObjectRef` consumes the view and calls `detach()`.
+Custom `BoxObject` implementations take `self`, not `&self`.
+
+Use `Object::unbox` to unbox. Built-in scalar,
 string, and host-context conversions also support `TryFrom` and `TryInto`,
 with either owned or borrowed `Object`s and `ObjectRef`s.
 `Object::intrinsic` returns an owned `Intrinsic` enum: strings are copied,
@@ -100,14 +106,82 @@ Each attribute says where its members go:
   comparisons. Instance state uses the borrowing rules described above;
   results from mutating members are boxed after the exclusive borrow ends.
 
-You don't have to register these yourself. `extension_entry!()` registers
-declared models when the extension loads and detaches them when it
-uninitializes. DbgEng can defer unloading the DLL while any COM provider
-objects are still held by the debugger. A model's `registered_model()`
-returns its handle, for example to create typed instances. When registration
-depends on something only known at runtime, mark the model `manual` and
-register it from an `initialize` callback; `create_dbgmodel_model_for` builds a
-type model for the signatures you supply.
+### Extension state and registration
+
+For an extension with shared state, derive `dbgmodel::Extension` on one
+struct. List the `#[dbgmodel::models]` modules in registration order:
+
+```rust
+#[derive(Default, dbgmodel::Extension)]
+#[dbgmodel(models(points, process))]
+struct Example {
+    origin: u64,
+}
+
+#[dbgmodel::models]
+mod points {
+    pub(super) struct Point(pub u64);
+
+    #[dbgmodel::instance_model]
+    impl Point {
+        #[dbgmodel::property]
+        fn value(&self) -> u64 { self.0 }
+    }
+}
+
+#[dbgmodel::models]
+mod process {
+    use super::{points::Point, Example};
+
+    #[dbgmodel::extend("Debugger.Models.Process")]
+    impl Example {
+        #[dbgmodel::property]
+        fn origin(&self) -> Point { Point(self.origin) }
+
+        #[dbgmodel::function_alias("point_at")]
+        fn point_at(&self, offset: u64) -> Point {
+            Point(self.origin.saturating_add(offset))
+        }
+    }
+}
+```
+
+Here `dx @$curprocess.Origin.Value` reads the backing `Point`. Both
+`dx @$point_at(3)` and `!point_at 3` call the alias. `&self` on `Example`
+is the extension state, not the process. Take an additional `&Object` or
+`ObjectRef` parameter to access the process; aliases have no debugger
+receiver. Use `ModelCell` for mutable state, not `&mut self`.
+
+The derive emits the DLL exports. It creates the state with `Default` or
+`#[dbgmodel(initialize = Example::new)]`, where `new(&mut Host)` returns
+`Result<Self, Error>`. The constructor runs **before** registration.
+Models register in declaration order within each module. The framework
+detaches them and their aliases in reverse order on unload or failed setup,
+retries failed removals before allowing unload, and releases the state on
+the initialization thread. Use ordinary `Drop` for owned resources.
+Debugger-held instances can keep the DLL loaded after detachment.
+
+To split bindings across files, declare `mod session;` normally and put
+`#[dbgmodel::models] pub(crate) mod bindings { ... }` in `session.rs`.
+List `session::bindings` in `models(...)`. The attribute reads only direct
+implementations in its inline module. This approach works with
+`default-features = false` and needs no linker-based discovery.
+
+For standalone declarations, `extension_entry!()` uses the default `linkme`
+feature. Use one registration approach per DLL; the derive does not load
+standalone registrations. For dynamic registrations, mark the model `manual`
+and keep the registered handle in your state. `Host::register_function_alias`
+likewise returns an owning guard for a dynamically created alias.
+
+### Returning typed instances
+
+Automatically registered instance types implement `InstanceModel` and
+`BoxObject`. Return the backing value directly from a property, method,
+indexer or iterator. It moves into the instance without `Clone` or a
+debugger-visible constructor. `host.create_instance(value)` does this
+explicitly; `host.instance_data::<Point>(&object)` retrieves the original
+`Rc<ModelCell<Point>>` after checking model identity. For manual projections
+use `model.create_instance(host, value)` on the specific model instead.
 
 See `HelloModel` in the [example model](examples/hello-ex/src/lib.rs) for
 properties, setters, and methods, and `SamplePoint` for typed instances.
