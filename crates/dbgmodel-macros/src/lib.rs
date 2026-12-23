@@ -110,13 +110,18 @@ fn expand_target(target: Target, attributes: TokenStream, item: TokenStream) -> 
 /// Constructors take no receiver and may take a `&Host` or `&mut Host`.
 ///
 /// Supported member attributes: `#[property]`, `#[method]`, `#[display]`,
-/// `#[iterable]`, `#[indexer]`, `#[equatable]`, `#[comparable]`,
+/// `#[iterable]`, `#[lazy_iterable]`, `#[indexer]`, `#[equatable]`, `#[comparable]`,
 /// `#[constructor]`, and `#[deconstructor]`. Model options are
 /// `name = "..."` (registers a named model, required for construction),
 /// `display` (uses the type's `std::fmt::Display` implementation), and
 /// `manual`.
+/// Only one iteration member may be enabled.
 /// An `#[iterable]` member eagerly materializes and boxes all its items
-/// when iteration starts.
+/// when iteration starts. Use `#[lazy_iterable]` instead to return an owned
+/// `Iterator<Item = Result<V, dbgmodel::Error>>` where `V: BoxObject`.
+/// In Rust 2024, use `impl Iterator<...> + use<>` to avoid capturing `&self`.
+/// The member runs once per iterator creation or reset; each `GetNext`
+/// advances the iterator and boxes just one item.
 /// A property or indexer whose setter is disabled by `cfg` is read-only.
 #[proc_macro_attribute]
 pub fn instance_model(attributes: TokenStream, item: TokenStream) -> TokenStream {
@@ -155,6 +160,7 @@ member_attribute!(
     method,
     display,
     iterable,
+    lazy_iterable,
     indexer,
     equatable,
     comparable,
@@ -495,6 +501,7 @@ fn expand_instance_model(
     let mut registrations = Vec::new();
     let mut deconstructors = Vec::new();
     let mut display_conditions = Vec::new();
+    let mut iterable_conditions = Vec::new();
     if use_display_trait {
         display_conditions.push(quote!(all()));
     }
@@ -577,15 +584,28 @@ fn expand_instance_model(
                     })?;
                 }
             }
-            "iterable" => {
+            "iterable" | "lazy_iterable" => {
+                let previous = quote!(any(#(#iterable_conditions),*));
+                iterable_conditions.push(condition.clone());
                 shape.expect_values(signature, 0, "iterable functions")?;
                 let value = lift(&shape.call(signature, data, &[]), signature);
+                let register = if kind == "lazy_iterable" {
+                    quote! {
+                        model.add_lazy_iterable(move |__host, __context, __data| #value)?;
+                    }
+                } else {
+                    quote! {
+                        model.add_iterable(move |__host, __context, __data| {
+                            ::core::iter::IntoIterator::into_iter(#value?)
+                                .map(|__item| ::dbgmodel::BoxObject::box_object(&__item, __host))
+                                .collect()
+                        })?;
+                    }
+                };
                 quote! {
-                    model.add_iterable(move |__host, __context, __data| {
-                        ::core::iter::IntoIterator::into_iter(#value?)
-                            .map(|__item| ::dbgmodel::BoxObject::box_object(&__item, __host))
-                            .collect()
-                    })?;
+                    #[cfg(#previous)]
+                    ::core::compile_error!("only one iteration member may be enabled");
+                    #register
                 }
             }
             "indexer" => {

@@ -68,6 +68,17 @@ fn conditional_provider_members_compile() {
         #[cfg(any())]
         fn set_at(&mut self, _index: u64, _value: u64) {}
 
+        #[cfg(any())]
+        #[dbgmodel::lazy_iterable]
+        fn excluded_values(&self) -> NotDefined {
+            unreachable!()
+        }
+
+        #[dbgmodel::lazy_iterable]
+        fn values(&self) -> impl Iterator<Item = Result<u64, dbgmodel::Error>> + use<> {
+            (0..self.value()).map(Ok)
+        }
+
         #[cfg_attr(all(), cfg(any()))]
         #[dbgmodel::deconstructor]
         fn excluded_deconstructor(&self) {}
@@ -105,6 +116,8 @@ fn conditional_provider_members_compile() {
                 assert!(view.set_key_value("Value", &replacement).is_err());
             }
             let view = instance.with(host);
+            let first = view.iter().unwrap().next().unwrap().unwrap();
+            assert_eq!(first.value().unbox::<u64>().unwrap(), 0);
             let indices = [host.box_value(&5u64).unwrap()];
             assert_eq!(view.index(&indices).unwrap().unbox::<u64>().unwrap(), 5);
             assert!(view.set_index(&indices, &replacement).is_err());

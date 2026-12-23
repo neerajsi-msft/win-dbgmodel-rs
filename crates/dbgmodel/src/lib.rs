@@ -139,7 +139,7 @@ pub use cell::ModelCell;
 pub use context::HostContext;
 pub use dbgmodel_macros::{
     comparable, constructor, deconstructor, display, equatable, extend, indexer, instance_model,
-    iterable, method, property, type_extension, type_model,
+    iterable, lazy_iterable, method, property, type_extension, type_model,
 };
 pub use dbgmodel_sys::{can_unload, ProviderObjectGuard};
 pub use error::Error;

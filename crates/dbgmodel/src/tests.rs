@@ -1,11 +1,15 @@
+use std::cell::Cell;
+use std::rc::Rc;
+
+use dbgmodel_sys::concepts::{IterableConcept, ModelIterator};
 use dbgmodel_sys::E_NOT_SET;
-use windows::Win32::Foundation::E_FAIL;
+use windows::Win32::Foundation::{E_FAIL, E_ILLEGAL_METHOD_CALL, E_INVALIDARG};
 
-use crate::{Error, Host, Intrinsic, Metadata, ObjectKind, TypedInstanceModel};
+use crate::{BoxObject, Error, Host, Intrinsic, Metadata, Object, ObjectKind, TypedInstanceModel};
 
-fn with_host(test: impl FnOnce(&Host<'_>)) {
+fn with_host(test: impl FnOnce(&mut Host<'_>)) {
     let (manager, debug_host) = dbgmodel_sys::manager::acquire_data_model().unwrap();
-    Host::with_interfaces(manager, debug_host, |host| test(host));
+    Host::with_interfaces(manager, debug_host, test);
 }
 
 #[test]
@@ -114,5 +118,152 @@ fn typed_instance_round_trips_through_indexing_and_construction() {
         let data = model.instance_data(&rebuilt).unwrap();
         assert_eq!(*data.try_borrow(host).unwrap(), 43);
         model.unregister(host).unwrap();
+    });
+}
+
+fn raw_iterator(instance: &Object) -> ModelIterator {
+    instance
+        .as_sys()
+        .concept::<IterableConcept>()
+        .unwrap()
+        .iterator(instance.as_sys())
+        .unwrap()
+}
+
+#[test]
+fn snapshot_iteration_replays_original_values_on_reset() {
+    with_host(|host| {
+        let mut model = TypedInstanceModel::<u64>::new(host).unwrap();
+        model
+            .add_iterable(|host, _, value| Ok(vec![host.box_value(value)?]))
+            .unwrap();
+        let instance = model.create_instance(host, 1).unwrap();
+        let iterator = raw_iterator(&instance);
+        let data = model.instance_data(&instance).unwrap();
+        *data.try_borrow_mut(host).unwrap() = 2;
+        for _ in 0..2 {
+            let item = iterator.get_next(0).unwrap().unwrap();
+            assert_eq!(Object::from_sys(item.value).unbox::<u64>().unwrap(), 1);
+            iterator.reset().unwrap();
+        }
+    });
+}
+
+#[test]
+fn lazy_iteration_advances_on_demand_and_reset_reads_current_data() {
+    with_host(|host| {
+        let advances = Rc::new(Cell::new(0));
+        let mut model = TypedInstanceModel::<u64>::new(host).unwrap();
+        let counter = Rc::clone(&advances);
+        model
+            .add_lazy_iterable(move |_, _, start| {
+                let counter = Rc::clone(&counter);
+                Ok((*start..10).map(move |value| {
+                    counter.set(counter.get() + 1);
+                    Ok(value)
+                }))
+            })
+            .unwrap();
+
+        let instance = model.create_instance(host, 1).unwrap();
+        let data = model.instance_data(&instance).unwrap();
+        let iterator = raw_iterator(&instance);
+        let next = || {
+            let item = iterator.get_next(0).unwrap().unwrap();
+            Object::from_sys(item.value).unbox::<u64>().unwrap()
+        };
+        assert_eq!(iterator.get_next(1).unwrap_err().code(), E_INVALIDARG);
+        assert_eq!(advances.get(), 0);
+        assert_eq!(next(), 1);
+        assert_eq!(advances.get(), 1);
+        assert_eq!(next(), 2);
+        iterator.reset().unwrap();
+        assert_eq!(advances.get(), 2);
+        assert_eq!(next(), 1);
+
+        *data.try_borrow_mut(host).unwrap() = 9;
+        drop(instance);
+        drop(model);
+        assert_eq!(next(), 2);
+        iterator.reset().unwrap();
+        assert_eq!(next(), 9);
+        assert!(iterator.get_next(0).unwrap().is_none());
+        assert_eq!(advances.get(), 5);
+    });
+}
+
+#[test]
+fn lazy_iteration_reports_traversal_errors_with_their_object() {
+    with_host(|host| {
+        let mut model = TypedInstanceModel::<()>::new(host).unwrap();
+        model
+            .add_lazy_iterable(|host, _, _| {
+                let detail = host.box_value(&"item failed")?;
+                let error = Error::new(E_INVALIDARG, "item failed").with_error_object(detail);
+                Ok([Ok(0u64), Err(error), Ok(2)].into_iter())
+            })
+            .unwrap();
+        let instance = model.create_instance(host, ()).unwrap();
+        let mut iter = instance.with(host).iter().unwrap();
+        let first = iter.next().unwrap().unwrap();
+        assert_eq!(first.value().unbox::<u64>().unwrap(), 0);
+        let error = iter.next().unwrap().err().unwrap();
+        assert_eq!(error.hresult(), E_INVALIDARG);
+        assert_eq!(
+            error.error_object().unwrap().unbox::<String>().unwrap(),
+            "item failed"
+        );
+        assert!(iter.next().is_none());
+    });
+}
+
+#[test]
+fn lazy_iteration_does_not_mistake_a_bounds_error_for_exhaustion() {
+    with_host(|host| {
+        let mut model = TypedInstanceModel::<()>::new(host).unwrap();
+        model
+            .add_lazy_iterable(|_, _, _| {
+                let error = Error::out_of_bounds("invalid source index");
+                Ok(std::iter::once(Err::<u64, _>(error)))
+            })
+            .unwrap();
+        let instance = model.create_instance(host, ()).unwrap();
+        let iterator = raw_iterator(&instance);
+        let error = iterator.get_next(0).unwrap_err();
+        assert_eq!(error.code(), E_FAIL);
+        assert!(error.object.is_some());
+        assert!(iterator.get_next(0).unwrap().is_none());
+    });
+}
+
+#[test]
+fn lazy_boxing_rejects_reentrant_reset_and_can_restart_after_failure() {
+    struct Reenter(Rc<Cell<Option<ModelIterator>>>);
+    impl BoxObject for Reenter {
+        fn box_object(&self, host: &Host<'_>) -> Result<Object, Error> {
+            if let Some(iterator) = self.0.take() {
+                iterator.reset()?;
+            }
+            host.box_value(&42u64)
+        }
+    }
+
+    with_host(|host| {
+        let slot = Rc::new(Cell::new(None));
+        let mut model = TypedInstanceModel::<()>::new(host).unwrap();
+        let target = Rc::clone(&slot);
+        model
+            .add_lazy_iterable(move |_, _, _| Ok(std::iter::once(Ok(Reenter(Rc::clone(&target))))))
+            .unwrap();
+        let instance = model.create_instance(host, ()).unwrap();
+        let iterator = raw_iterator(&instance);
+        slot.set(Some(iterator.clone()));
+        assert_eq!(
+            iterator.get_next(0).unwrap_err().code(),
+            E_ILLEGAL_METHOD_CALL
+        );
+        assert!(iterator.get_next(0).unwrap().is_none());
+        iterator.reset().unwrap();
+        assert!(iterator.get_next(0).unwrap().is_some());
     });
 }

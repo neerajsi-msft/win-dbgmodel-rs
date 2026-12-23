@@ -72,6 +72,14 @@ impl Error {
         }
     }
 
+    pub(crate) fn into_iteration_error(mut self, host: &Host<'_>) -> dbgmodel_sys::ModelError {
+        // GetNext reserves E_BOUNDS for exhaustion, not a failed item.
+        if self.hresult == E_BOUNDS {
+            self.hresult = E_FAIL;
+        }
+        self.into_method_error(host)
+    }
+
     /// Attaches the message to a method failure if no error object was supplied.
     pub(crate) fn into_method_error(mut self, host: &Host<'_>) -> dbgmodel_sys::ModelError {
         if self.object.is_none() {

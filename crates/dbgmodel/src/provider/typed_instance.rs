@@ -1,5 +1,5 @@
 use std::any::Any;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell, RefMut};
 use std::marker::PhantomData;
 use std::rc::Rc;
 use std::sync::Mutex;
@@ -8,7 +8,9 @@ use dbgmodel_sys::concepts::{self as sys_concepts, IteratedItem};
 use dbgmodel_sys::provider as sys_provider;
 use dbgmodel_sys::storage::DataModelContext;
 use dbgmodel_sys::{KeyStore, ModelObject, ModelResult};
-use windows::Win32::Foundation::{E_FAIL, E_INVALIDARG, E_NOINTERFACE, E_NOTIMPL};
+use windows::Win32::Foundation::{
+    E_FAIL, E_ILLEGAL_METHOD_CALL, E_INVALIDARG, E_NOINTERFACE, E_NOTIMPL,
+};
 
 use super::extension_model::{add_method_to_model, add_property_to_model, ParentModelConcept};
 use super::registration::Registration;
@@ -16,7 +18,8 @@ use crate::host::Session;
 use crate::{BoxObject, Error, Host, Metadata, ModelCell, Object, UnboxArguments, UnboxObject};
 
 type InstanceConstructor = dyn Fn(&mut Host<'_>, &[Object]) -> Result<Object, Error> + 'static;
-type IterableGenerator = dyn Fn(&mut Host<'_>, &Object) -> Result<Vec<Object>, Error> + 'static;
+type IterableGenerator = dyn Fn(&Host<'_>, Object) -> Result<sys_concepts::ModelIterator, Error>;
+type IteratorFactory<I> = dyn Fn(&Host<'_>) -> Result<I, Error>;
 type IndexGetter = dyn Fn(&mut Host<'_>, &Object, &[Object]) -> Result<Object, Error> + 'static;
 type IndexSetter =
     dyn Fn(&mut Host<'_>, &Object, &[Object], &Object) -> Result<(), Error> + 'static;
@@ -51,7 +54,7 @@ struct TypedInstanceDeconstructor {
 
 struct TypedIterableConcept {
     session: Rc<Session>,
-    generator: Rc<IterableGenerator>,
+    generator: Box<IterableGenerator>,
 }
 
 struct TypedIndexableConcept {
@@ -79,6 +82,12 @@ struct TypedComparableConcept {
 struct TypedModelIterator {
     values: Vec<Object>,
     position: Cell<usize>,
+}
+
+struct LazyModelIterator<I> {
+    session: Rc<Session>,
+    restart: Box<IteratorFactory<I>>,
+    cursor: RefCell<Option<I>>,
 }
 
 fn object(raw: &ModelObject) -> Object {
@@ -121,14 +130,55 @@ impl sys_provider::IterableConcept for TypedIterableConcept {
         &self,
         context: &ModelObject,
     ) -> windows_core::Result<sys_concepts::ModelIterator> {
-        let values = (self.generator)(&mut Host::new(&self.session), &object(context))
-            .map_err(|error| error.as_windows_error())?;
-        Ok(sys_provider::model_iterator_object(Rc::new(
-            TypedModelIterator {
-                values,
-                position: Cell::new(0),
-            },
-        )))
+        (self.generator)(&Host::new(&self.session), object(context))
+            .map_err(|error| error.as_windows_error())
+    }
+}
+
+impl<I> LazyModelIterator<I> {
+    // Keep this guard across boxing and restart: either can re-enter the
+    // same COM iterator, which must not advance or replace an in-flight cursor.
+    fn cursor(&self) -> windows_core::Result<RefMut<'_, Option<I>>> {
+        self.cursor
+            .try_borrow_mut()
+            .map_err(|_| windows_core::Error::from_hresult(E_ILLEGAL_METHOD_CALL))
+    }
+}
+
+impl<I, V> sys_provider::ModelIterator for LazyModelIterator<I>
+where
+    I: Iterator<Item = Result<V, Error>> + 'static,
+    V: BoxObject,
+{
+    fn reset(&self) -> windows_core::Result<()> {
+        let mut cursor = self.cursor()?;
+        let fresh =
+            (self.restart)(&Host::new(&self.session)).map_err(|error| error.as_windows_error())?;
+        *cursor = Some(fresh);
+        Ok(())
+    }
+
+    fn next(&self, dimensions: usize) -> ModelResult<Option<IteratedItem>> {
+        if dimensions != 0 {
+            return Err(E_INVALIDARG.into());
+        }
+        let mut cursor = self.cursor()?;
+        let Some(item) = cursor.as_mut().and_then(Iterator::next) else {
+            *cursor = None;
+            return Ok(None);
+        };
+        let host = Host::new(&self.session);
+        let value = item
+            .and_then(|item| item.box_object(&host))
+            .map_err(|error| {
+                *cursor = None;
+                error.into_iteration_error(&host)
+            })?;
+        Ok(Some(IteratedItem {
+            value: value.into_sys(),
+            indexers: Vec::new(),
+            metadata: None,
+        }))
     }
 }
 
@@ -559,20 +609,73 @@ impl<T: 'static> TypedInstanceModel<T> {
     ///
     /// The generator returns every boxed item before the iterator yields the
     /// first one. The iterator retains this snapshot until it is dropped.
+    /// For on-demand generation, see [`Self::add_lazy_iterable`].
     pub fn add_iterable(
         &mut self,
         generator: impl Fn(&Host<'_>, &Object, &T) -> Result<Vec<Object>, Error> + 'static,
     ) -> Result<(), Error> {
         let model_id = self.context.model_id;
-        let generator = Rc::new(move |host: &mut Host<'_>, instance: &Object| {
-            let host: &Host<'_> = host;
-            read(host, instance, model_id, |value| {
-                generator(host, instance, value)
+        self.set_iterable_concept(move |host, instance| {
+            let values = read(host, &instance, model_id, |value| {
+                generator(host, &instance, value)
+            })?;
+            Ok(TypedModelIterator {
+                values,
+                position: Cell::new(0),
             })
-        });
+        })
+    }
+
+    /// Generates and boxes one item per `GetNext`, without taking a snapshot.
+    ///
+    /// `GetIterator` and `Reset` each call `factory` with the current instance
+    /// data. The iterator keeps the instance alive for reset, but the returned
+    /// Rust iterator must own its state: it cannot borrow the data or host.
+    /// Exhaustion, traversal errors and boxing errors end the traversal until
+    /// reset. Item errors with `E_BOUNDS` are reported as `E_FAIL` because
+    /// DbgModel reserves `E_BOUNDS` for exhaustion.
+    ///
+    /// ```
+    /// # fn register(model: &mut dbgmodel::TypedInstanceModel<u64>) -> Result<(), dbgmodel::Error> {
+    /// model.add_lazy_iterable(|_, _, count| Ok((0..*count).map(Ok)))?;
+    /// # Ok(()) }
+    /// ```
+    pub fn add_lazy_iterable<I, V>(
+        &mut self,
+        factory: impl Fn(&Host<'_>, &Object, &T) -> Result<I, Error> + 'static,
+    ) -> Result<(), Error>
+    where
+        I: Iterator<Item = Result<V, Error>> + 'static,
+        V: BoxObject,
+    {
+        let model_id = self.context.model_id;
+        let factory = Rc::new(factory);
+        self.set_iterable_concept(move |host, instance| {
+            let factory = Rc::clone(&factory);
+            let restart = move |host: &Host<'_>| {
+                read(host, &instance, model_id, |value| {
+                    factory(host, &instance, value)
+                })
+            };
+            let cursor = restart(host)?;
+            Ok(LazyModelIterator {
+                session: host.session(),
+                restart: Box::new(restart),
+                cursor: RefCell::new(Some(cursor)),
+            })
+        })
+    }
+
+    fn set_iterable_concept<I: sys_provider::ModelIterator>(
+        &self,
+        create: impl Fn(&Host<'_>, Object) -> Result<I, Error> + 'static,
+    ) -> Result<(), Error> {
         let concept = sys_provider::iterable_concept_object(Rc::new(TypedIterableConcept {
             session: Rc::clone(&self.context.session),
-            generator,
+            generator: Box::new(move |host, instance| {
+                let iterator = create(host, instance)?;
+                Ok(sys_provider::model_iterator_object(Rc::new(iterator)))
+            }),
         }));
         self.context.model.set_concept(&concept)
     }

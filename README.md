@@ -113,6 +113,34 @@ The same file explains callback parameters, state access, and registration
 where they're used. The closure-based `ExtensionModel` and
 `TypedInstanceModel` APIs are also available for dynamic registration.
 
+### Iterating typed instances
+
+`#[dbgmodel::iterable]` and `TypedInstanceModel::add_iterable` box all values
+up front. Reset replays that snapshot. For large or fallible sequences, use
+`#[dbgmodel::lazy_iterable]` or `TypedInstanceModel::add_lazy_iterable` instead:
+
+```rust
+struct Counters(u64);
+
+#[dbgmodel::instance_model]
+impl Counters {
+    #[dbgmodel::lazy_iterable]
+    fn values(&self) -> impl Iterator<Item = Result<u64, dbgmodel::Error>> + use<> {
+        (0..self.0).map(Ok)
+    }
+}
+```
+
+The factory runs on `GetIterator` and again on `Reset`, so reset sees current
+instance data. The iterator keeps the instance alive but must own its state:
+copy or clone what you need rather than borrowing `self` or the host.
+`use<>` keeps Rust 2024's `impl Iterator` from capturing the lifetime of `&self`.
+
+Each `GetNext` advances once and boxes only the requested value. Yield `Err` to
+report a traversal failure; use `None` for exhaustion. COM reserves `E_BOUNDS`
+for exhaustion, so an item returning that error is reported as `E_FAIL`.
+After either a failure or exhaustion, reset to start again.
+
 ## Unchecked interop
 
 The raw COM layer (`dbgmodel-sys`) is not part of the normal API. The
