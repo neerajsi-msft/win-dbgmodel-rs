@@ -5,7 +5,9 @@ use dbgmodel_sys::concepts::{IterableConcept, ModelIterator};
 use dbgmodel_sys::E_NOT_SET;
 use windows::Win32::Foundation::{E_FAIL, E_ILLEGAL_METHOD_CALL, E_INVALIDARG};
 
-use crate::{BoxObject, Error, Host, Intrinsic, Metadata, Object, ObjectKind, TypedInstanceModel};
+use crate::{
+    w, BoxObject, Error, Host, Intrinsic, Metadata, Object, ObjectKind, TypedInstanceModel, BSTR,
+};
 
 fn with_host(test: impl FnOnce(&mut Host<'_>)) {
     let (manager, debug_host) = dbgmodel_sys::manager::acquire_data_model().unwrap();
@@ -23,6 +25,63 @@ fn intrinsic_values_can_be_read_repeatedly() {
         assert_eq!(text.unbox::<String>().unwrap(), "hello");
         assert_eq!(text.intrinsic().unwrap(), Intrinsic::String("hello".into()));
         assert_eq!(text.unbox::<String>().unwrap(), "hello");
+    });
+}
+
+#[test]
+fn string_values_preserve_nuls_and_native_utf16() {
+    with_host(|host| {
+        for text in ["", "ab\0cd", "a\u{e9}\u{1f680}"] {
+            let value = host.box_value(text).unwrap();
+            assert_eq!(value.unbox::<String>().unwrap(), text);
+            assert_eq!(value.unbox::<BSTR>().unwrap(), text);
+        }
+        let units = [0x41, 0xd800, 0, 0x42];
+        let native = BSTR::from_wide(&units);
+        let value = host.box_value(&native).unwrap();
+        assert_eq!(&*native, &units);
+        drop(native);
+        assert_eq!(value.unbox::<String>().unwrap_err().hresult(), E_INVALIDARG);
+        let reflected = host.box_value(value.unbox::<BSTR>().unwrap()).unwrap();
+        assert_eq!(&*reflected.unbox::<BSTR>().unwrap(), &units);
+        let number = host.box_value(42u64).unwrap();
+        assert_eq!(number.unbox::<BSTR>().unwrap_err().hresult(), E_INVALIDARG);
+    });
+}
+
+#[test]
+fn utf8_and_preencoded_keys_are_interchangeable() {
+    with_host(|host| {
+        let object = host.synthetic_object().unwrap();
+        let view = object.with(host);
+        let value = host.box_value(w!("text")).unwrap();
+        view.define_key(w!("Value"), &value, None).unwrap();
+        assert_eq!(
+            view.get_key("Value").unwrap().unbox::<String>().unwrap(),
+            "text"
+        );
+        assert_eq!(
+            view.get_key(w!("Value"))
+                .unwrap()
+                .unbox::<String>()
+                .unwrap(),
+            "text"
+        );
+        for len in [63, 64, 128] {
+            let key = "a".repeat(len);
+            let wide = crate::U16CString::from_str(&key).unwrap();
+            view.define_key(&key, &value, None).unwrap();
+            assert_eq!(
+                view.get_key(&wide).unwrap().unbox::<String>().unwrap(),
+                "text"
+            );
+        }
+        assert_eq!(
+            view.define_key("Value\0extra", &value, None)
+                .unwrap_err()
+                .hresult(),
+            E_INVALIDARG
+        );
     });
 }
 

@@ -1,8 +1,55 @@
 use std::cmp::Ordering;
 
 use windows::Win32::Foundation::E_INVALIDARG;
+use windows_core::BSTR;
 
 use crate::{BoxObject, Error, Host, Object, UnboxObject};
+
+// In a #[display] expansion, method lookup consumes known string types
+// directly and auto-borrows the wrapper for other ToString results.
+#[doc(hidden)]
+pub struct DisplayValue<T>(pub T);
+
+#[doc(hidden)]
+pub trait IntoDisplayBstr {
+    fn into_display_bstr(self) -> Result<BSTR, Error>;
+}
+
+impl<T: ToString> IntoDisplayBstr for &DisplayValue<T> {
+    fn into_display_bstr(self) -> Result<BSTR, Error> {
+        Ok(dbgmodel_sys::bstr_from_str(&self.0.to_string())?)
+    }
+}
+
+impl IntoDisplayBstr for DisplayValue<String> {
+    fn into_display_bstr(self) -> Result<BSTR, Error> {
+        Ok(dbgmodel_sys::bstr_from_str(&self.0)?)
+    }
+}
+
+impl IntoDisplayBstr for DisplayValue<&String> {
+    fn into_display_bstr(self) -> Result<BSTR, Error> {
+        Ok(dbgmodel_sys::bstr_from_str(self.0)?)
+    }
+}
+
+impl IntoDisplayBstr for DisplayValue<&str> {
+    fn into_display_bstr(self) -> Result<BSTR, Error> {
+        Ok(dbgmodel_sys::bstr_from_str(self.0)?)
+    }
+}
+
+impl IntoDisplayBstr for DisplayValue<BSTR> {
+    fn into_display_bstr(self) -> Result<BSTR, Error> {
+        Ok(self.0)
+    }
+}
+
+impl IntoDisplayBstr for DisplayValue<&BSTR> {
+    fn into_display_bstr(self) -> Result<BSTR, Error> {
+        Ok(self.0.clone())
+    }
+}
 
 /// Converts a provider comparison result into DbgModel's signed convention.
 #[doc(hidden)]

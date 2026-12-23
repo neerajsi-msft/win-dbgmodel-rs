@@ -22,12 +22,12 @@ enum ModelTarget {
 }
 
 pub(super) struct ParentModelConcept {
-    pub(super) name: Option<String>,
+    pub(super) name: Option<Rc<str>>,
 }
 
 impl sys_provider::DataModelConcept for ParentModelConcept {
-    fn name(&self) -> Option<String> {
-        self.name.clone()
+    fn name(&self) -> Option<&str> {
+        self.name.as_deref()
     }
 }
 

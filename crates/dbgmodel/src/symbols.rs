@@ -10,7 +10,7 @@ use dbgmodel_sys::symbols::{
     HostBaseClass, HostConstant, HostField, HostModule, HostSymbol, HostSymbols, HostType,
 };
 
-use crate::error::wide;
+use crate::name::wide;
 use crate::{
     ArrayDimension, CallingConventionKind, Error, Host, HostContext, Intrinsic, IntrinsicKind,
     LanguageKind, Location, LocationKind, Object, PointerKind, SymbolKind, TypeKind, VarArgsKind,

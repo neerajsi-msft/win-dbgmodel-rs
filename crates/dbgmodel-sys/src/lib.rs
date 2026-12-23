@@ -41,6 +41,7 @@ pub use error::{ModelError, ModelErrorKind, ModelResult, E_NOT_SET};
 pub use key_store::KeyStore;
 pub use object::ModelObject;
 pub use unload::{can_unload, ProviderObjectGuard};
+pub use variant::bstr_from_str;
 pub use variant::{Intrinsic, IntrinsicRef, IntrinsicScalar};
 pub use windows::Win32::System::Diagnostics::Debug::Extensions::{
     RawSearchFlags, RawSearchNoBases, RawSearchNone,

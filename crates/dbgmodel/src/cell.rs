@@ -65,7 +65,7 @@ use crate::{Error, Host};
 ///
 /// fn _read(host: &Host, cell: &ModelCell<String>, object: &Object) -> Result<Object, Error> {
 ///     let name = cell.try_borrow(host)?;
-///     Ok(object.with(host).get_key(&name)?.detach())
+///     Ok(object.with(host).get_key(name.as_str())?.detach())
 /// }
 ///
 /// fn _store(host: &mut Host, cell: &ModelCell<Vec<Object>>, object: &Object) -> Result<(), Error> {

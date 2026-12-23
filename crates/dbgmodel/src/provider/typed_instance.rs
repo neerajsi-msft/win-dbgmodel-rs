@@ -11,6 +11,7 @@ use dbgmodel_sys::{KeyStore, ModelObject, ModelResult};
 use windows::Win32::Foundation::{
     E_FAIL, E_ILLEGAL_METHOD_CALL, E_INVALIDARG, E_NOINTERFACE, E_NOTIMPL,
 };
+use windows_core::BSTR;
 
 use super::extension_model::{add_method_to_model, add_property_to_model, ParentModelConcept};
 use super::registration::Registration;
@@ -25,7 +26,7 @@ type IndexGetter = dyn Fn(&mut Host<'_>, &Object, &[Object]) -> Result<Object, E
 type IndexSetter =
     dyn Fn(&mut Host<'_>, &Object, &[Object], &Object) -> Result<(), Error> + 'static;
 type DisplayString =
-    dyn Fn(&mut Host<'_>, &Object, Option<&Metadata>) -> Result<String, Error> + 'static;
+    dyn Fn(&mut Host<'_>, &Object, Option<&Metadata>) -> Result<BSTR, Error> + 'static;
 type Equality = dyn Fn(&mut Host<'_>, &Object, &Object) -> Result<bool, Error> + 'static;
 type Comparison = dyn Fn(&mut Host<'_>, &Object, &Object) -> Result<i32, Error> + 'static;
 type Deconstructor = dyn Fn(&mut Host<'_>, &Object) -> Result<Vec<Object>, Error> + 'static;
@@ -49,7 +50,7 @@ struct TypedInstanceConstructor {
 
 struct TypedInstanceDeconstructor {
     session: Rc<Session>,
-    model_name: String,
+    model_name: Rc<str>,
     deconstructor: Rc<Deconstructor>,
 }
 
@@ -103,8 +104,8 @@ impl sys_provider::ConstructableConcept for TypedInstanceConstructor {
 }
 
 impl sys_provider::DeconstructableConcept for TypedInstanceDeconstructor {
-    fn constructable_model_name(&self, _context: &ModelObject) -> windows_core::Result<String> {
-        Ok(self.model_name.clone())
+    fn constructable_model_name(&self, _context: &ModelObject) -> windows_core::Result<&str> {
+        Ok(&self.model_name)
     }
 
     fn constructor_arguments(
@@ -258,7 +259,7 @@ impl sys_provider::StringDisplayableConcept for TypedStringDisplayableConcept {
         &self,
         context: &ModelObject,
         metadata: Option<&KeyStore>,
-    ) -> windows_core::Result<String> {
+    ) -> windows_core::Result<BSTR> {
         (self.display_string)(
             &mut Host::new(&self.session),
             Object::from_sys_ref(context),
@@ -414,7 +415,7 @@ fn typed_instance_object<T: 'static>(
 /// same instance fails with `E_ILLEGAL_METHOD_CALL`.
 pub struct TypedInstanceModel<T: 'static> {
     context: Rc<TypedInstanceContext>,
-    name: Option<String>,
+    name: Option<Rc<str>>,
     registration: Registration,
     constructor_installed: bool,
     _instance_type: PhantomData<fn() -> T>,
@@ -453,8 +454,9 @@ impl<T: 'static> TypedInstanceModel<T> {
     }
 
     fn create(host: &Host<'_>, name: Option<&str>) -> Result<Self, Error> {
+        let name = name.map(Rc::<str>::from);
         let concept = sys_provider::data_model_concept_object(Rc::new(ParentModelConcept {
-            name: name.map(str::to_owned),
+            name: name.clone(),
         }));
         let model = host.data_model_object(&concept)?;
         let context = Rc::new(TypedInstanceContext {
@@ -464,7 +466,7 @@ impl<T: 'static> TypedInstanceModel<T> {
         });
         Ok(Self {
             context,
-            name: name.map(str::to_owned),
+            name,
             registration: Registration::default(),
             constructor_installed: false,
             _instance_type: PhantomData,
@@ -770,6 +772,18 @@ impl<T: 'static> TypedInstanceModel<T> {
     pub fn add_display_string(
         &mut self,
         display_string: impl Fn(&Host<'_>, &Object, &T, Option<&Metadata>) -> Result<String, Error>
+            + 'static,
+    ) -> Result<(), Error> {
+        self.add_display_bstr(move |host, instance, value, metadata| {
+            let text = display_string(host, instance, value, metadata)?;
+            Ok(dbgmodel_sys::bstr_from_str(&text)?)
+        })
+    }
+
+    /// Adds a display callback that transfers a native UTF-16 string to the engine.
+    pub fn add_display_bstr(
+        &mut self,
+        display_string: impl Fn(&Host<'_>, &Object, &T, Option<&Metadata>) -> Result<BSTR, Error>
             + 'static,
     ) -> Result<(), Error> {
         let model_id = self.context.model_id;

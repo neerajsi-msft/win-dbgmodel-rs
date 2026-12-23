@@ -230,7 +230,9 @@ pub mod __private {
     pub use super::{cleanup, RegisteredModule, RegistrationSlot};
     #[cfg(feature = "linkme")]
     pub use super::{register_models, unregister_models, ModelEntry, MODELS};
-    pub use crate::macro_support::{check_arity, unbox_argument, BoxValues, IntoComparison};
+    pub use crate::macro_support::{
+        check_arity, unbox_argument, BoxValues, DisplayValue, IntoComparison, IntoDisplayBstr,
+    };
     #[cfg(feature = "linkme")]
     pub use linkme;
     pub use windows::Win32::Foundation::{E_INVALIDARG, S_OK};

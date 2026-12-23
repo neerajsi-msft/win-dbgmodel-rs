@@ -1,6 +1,5 @@
 use dbgmodel_sys::Intrinsic as SysIntrinsic;
 use windows::Win32::Foundation::E_NOTIMPL;
-use windows_core::BSTR;
 
 use crate::{BoxObject, Error, Host, Object, UnboxObject};
 
@@ -62,27 +61,6 @@ impl Intrinsic {
             _ => Self::Unsupported(0),
         }
     }
-
-    /// Converts a scalar or string value for boxing; `None` for values that
-    /// cannot be boxed on their own.
-    pub(crate) fn to_sys(&self) -> Option<SysIntrinsic> {
-        Some(match self {
-            Self::Empty => SysIntrinsic::Empty,
-            Self::Bool(value) => SysIntrinsic::Bool(*value),
-            Self::I8(value) => SysIntrinsic::I8(*value),
-            Self::I16(value) => SysIntrinsic::I16(*value),
-            Self::I32(value) => SysIntrinsic::I32(*value),
-            Self::I64(value) => SysIntrinsic::I64(*value),
-            Self::U8(value) => SysIntrinsic::U8(*value),
-            Self::U16(value) => SysIntrinsic::U16(*value),
-            Self::U32(value) => SysIntrinsic::U32(*value),
-            Self::U64(value) => SysIntrinsic::U64(*value),
-            Self::F32(value) => SysIntrinsic::F32(*value),
-            Self::F64(value) => SysIntrinsic::F64(*value),
-            Self::String(value) => SysIntrinsic::String(BSTR::from(value.as_str())),
-            Self::Interface | Self::Unsupported(_) => return None,
-        })
-    }
 }
 
 impl BoxObject for Intrinsic {
@@ -93,21 +71,33 @@ impl BoxObject for Intrinsic {
 
 impl BoxObject for &Intrinsic {
     fn box_object(self, host: &Host<'_>) -> Result<Object, Error> {
-        match self {
-            Intrinsic::Empty => host.no_value(),
-            Intrinsic::Interface => Err(Error::new(
-                E_NOTIMPL,
-                "interface intrinsics must be boxed with their DbgModel object kind",
-            )),
-            Intrinsic::Unsupported(kind) => Err(Error::new(
-                E_NOTIMPL,
-                format!("unsupported VARIANT type {kind}"),
-            )),
-            value => value
-                .to_sys()
-                .ok_or_else(|| Error::new(E_NOTIMPL, "unsupported intrinsic value"))
-                .and_then(|value| host.intrinsic(&value)),
-        }
+        host.intrinsic(match self {
+            Intrinsic::Empty => return host.no_value(),
+            Intrinsic::Bool(value) => SysIntrinsic::Bool(*value),
+            Intrinsic::I8(value) => SysIntrinsic::I8(*value),
+            Intrinsic::I16(value) => SysIntrinsic::I16(*value),
+            Intrinsic::I32(value) => SysIntrinsic::I32(*value),
+            Intrinsic::I64(value) => SysIntrinsic::I64(*value),
+            Intrinsic::U8(value) => SysIntrinsic::U8(*value),
+            Intrinsic::U16(value) => SysIntrinsic::U16(*value),
+            Intrinsic::U32(value) => SysIntrinsic::U32(*value),
+            Intrinsic::U64(value) => SysIntrinsic::U64(*value),
+            Intrinsic::F32(value) => SysIntrinsic::F32(*value),
+            Intrinsic::F64(value) => SysIntrinsic::F64(*value),
+            Intrinsic::String(value) => return value.box_object(host),
+            Intrinsic::Interface => {
+                return Err(Error::new(
+                    E_NOTIMPL,
+                    "interface intrinsics must be boxed with their DbgModel object kind",
+                ))
+            }
+            Intrinsic::Unsupported(kind) => {
+                return Err(Error::new(
+                    E_NOTIMPL,
+                    format!("unsupported VARIANT type {kind}"),
+                ))
+            }
+        })
     }
 }
 

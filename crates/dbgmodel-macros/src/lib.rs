@@ -148,6 +148,8 @@ fn expand_target(target: Target, attributes: TokenStream, item: TokenStream) -> 
 /// Constructors take no receiver and may take a `&Host` or `&mut Host`.
 /// A `#[display]` member can take a final `Option<&Metadata>` to read the
 /// caller's formatting preferences, such as `PreferredRadix`.
+/// Return `String` or `&str` for Rust text, or `dbgmodel::BSTR` or `&BSTR`
+/// to preserve native UTF-16. Other results are formatted with `ToString`.
 /// Methods and properties support the same doc comments and `help` override
 /// as [`macro@extend`].
 ///
@@ -654,8 +656,9 @@ fn expand_instance_model(
                 quote! {
                     #[cfg(#previous)]
                     ::core::compile_error!("only one display implementation may be enabled");
-                    model.add_display_string(move |__host, __context, __data, __metadata| {
-                        #value.map(|__value| ::std::string::ToString::to_string(&__value))
+                    model.add_display_bstr(move |__host, __context, __data, __metadata| {
+                        use ::dbgmodel::__private::IntoDisplayBstr as _;
+                        ::dbgmodel::__private::DisplayValue(#value?).into_display_bstr()
                     })?;
                 }
             }

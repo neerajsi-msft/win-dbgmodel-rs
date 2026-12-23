@@ -8,10 +8,9 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use dbgmodel::unchecked::sys::manager::DataModelManager;
-use dbgmodel::unchecked::sys::{provider, Intrinsic, ModelObject};
+use dbgmodel::unchecked::sys::{bstr_from_str, provider, Intrinsic, ModelObject};
 use dbgmodel::unchecked::windows::Win32::Foundation::E_NOTIMPL;
 use dbgmodel::unchecked::{self};
-use dbgmodel::windows_core::BSTR;
 use dbgmodel::{Error, Host};
 use widestring::u16cstr;
 
@@ -42,7 +41,7 @@ impl Drop for Registration {
 struct HelloModel {}
 
 impl provider::DataModelConcept for HelloModel {
-    fn name(&self) -> Option<String> {
+    fn name(&self) -> Option<&str> {
         None
     }
 }
@@ -53,9 +52,10 @@ struct HelloProperty {
 
 impl provider::PropertyAccessor for HelloProperty {
     fn get_value(&self, _context: &ModelObject) -> dbgmodel::windows_core::Result<ModelObject> {
-        self.manager.intrinsic_object(&Intrinsic::String(BSTR::from(
-            "Hello from raw DbgModel COM",
-        )))
+        self.manager
+            .intrinsic_object(Intrinsic::String(bstr_from_str(
+                "Hello from raw DbgModel COM",
+            )?))
     }
 
     fn set_value(

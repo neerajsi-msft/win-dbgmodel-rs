@@ -1,5 +1,41 @@
 #![cfg(windows)]
 
+#[cfg(feature = "unchecked")]
+#[test]
+fn native_strings_round_trip_through_methods_and_display() {
+    use dbgmodel::BSTR;
+
+    struct Text(BSTR);
+    #[dbgmodel::instance_model(manual)]
+    impl Text {
+        #[dbgmodel::display]
+        fn display(&self) -> &BSTR {
+            &self.0
+        }
+
+        #[dbgmodel::method]
+        fn echo(&self, text: BSTR) -> BSTR {
+            text
+        }
+    }
+
+    let (manager, debug_host) = dbgmodel_sys::manager::acquire_data_model().unwrap();
+    dbgmodel::unchecked::with_interfaces(manager, debug_host, |host| {
+        let units = [0x41, 0xd800, 0, 0x42];
+        let model = Text::register_dbgmodel_instance_model(host).unwrap();
+        let instance = model
+            .create_instance(host, Text(BSTR::from_wide(&units)))
+            .unwrap();
+        let view = instance.with(host);
+        let display = view.to_display_bstr(None).unwrap();
+        assert_eq!(&*display, &units);
+        let output = view
+            .call_method(dbgmodel::w!("Echo"), &[host.box_value(display).unwrap()])
+            .unwrap();
+        assert_eq!(&*output.unbox::<BSTR>().unwrap(), &units);
+    });
+}
+
 #[dbgmodel::extend("Debugger.Models.Process")]
 #[cfg(any())]
 impl DisabledExtension {
@@ -45,6 +81,11 @@ fn conditional_provider_members_compile() {
     struct Instance;
     #[dbgmodel::instance_model(manual, name = "Rust.DbgModel.ConditionalTest")]
     impl Instance {
+        #[dbgmodel::display]
+        fn display(&self) -> u64 {
+            self.value()
+        }
+
         #[dbgmodel::constructor]
         fn new() -> Self {
             Self
@@ -126,6 +167,7 @@ fn conditional_provider_members_compile() {
                 assert!(view.set_key_value("Value", &replacement).is_err());
             }
             let view = instance.with(host);
+            assert_eq!(view.to_display_string(None).unwrap(), "42");
             let first = view.iter().unwrap().next().unwrap().unwrap();
             assert_eq!(first.value().unbox::<u64>().unwrap(), 0);
             let indices = [host.box_value(5u64).unwrap()];

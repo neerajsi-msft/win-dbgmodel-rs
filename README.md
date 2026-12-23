@@ -64,6 +64,11 @@ Object factories return owned `Object`s; debugger namespace navigation returns
 
 Use `ObjectRef::set_key_value` to assign an existing key through its setter,
 or `ObjectRef::define_key` to define or replace a key, with optional metadata.
+Ordinary short names such as `view.get_key("Threads")` are encoded on the
+stack. For repeated lookups, `view.get_key(dbgmodel::w!("Threads"))` uses a
+compile-time UTF-16 literal. The macro produces a borrowed `&U16CStr`, not
+a raw Windows pointer. For a `String` behind a borrow guard, pass
+`view.get_key(guard.as_str())`.
 
 ## Conversions
 
@@ -86,6 +91,25 @@ with either owned or borrowed `Object`s and `ObjectRef`s.
 `Object::intrinsic` returns an owned `Intrinsic` enum: strings are copied,
 interface values are identified without exposing the COM pointer, and
 unsupported VARIANT types are reported explicitly.
+
+### Returning Windows strings
+
+Use `String` and `&str` for ordinary text. If you're passing a value from the
+debuggee back to the engine, `dbgmodel::BSTR` preserves embedded NULs and
+unpaired UTF-16 surrogates without a round trip through UTF-8:
+
+```rust
+#[dbgmodel::property]
+fn display_text(&self, instance: dbgmodel::ObjectRef<'_>) -> Result<dbgmodel::BSTR, dbgmodel::Error> {
+    instance.to_display_bstr(None)
+}
+```
+
+`object.unbox::<BSTR>()` reads a string value without coercing other types.
+`object.unbox::<String>()` rejects invalid UTF-16. Boxing a `BSTR` moves it;
+boxing `&BSTR` borrows it until the engine copies the value. A `#[display]`
+member can also return `BSTR` directly, transferring ownership to the engine.
+For closure-based models, use `TypedInstanceModel::add_display_bstr`.
 
 ## Provider models
 

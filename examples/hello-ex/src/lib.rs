@@ -66,8 +66,8 @@ mod points {
         }
 
         #[dbgmodel::property]
-        fn display_text(&self, instance: ObjectRef<'_>) -> Result<String, Error> {
-            instance.to_display_string(None)
+        fn display_text(&self, instance: ObjectRef<'_>) -> Result<dbgmodel::BSTR, Error> {
+            instance.to_display_bstr(None)
         }
 
         /// Compares the value to 42 and reports ordering and equality.

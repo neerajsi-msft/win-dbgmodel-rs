@@ -73,7 +73,7 @@ pub trait DataModelConcept: 'static {
     }
 
     /// Returns the name the model was registered under, or `None` if it is not a named model.
-    fn name(&self) -> Option<String>;
+    fn name(&self) -> Option<&str>;
 }
 
 /// Implements `IModelPropertyAccessor` for a property key.
@@ -140,7 +140,7 @@ pub trait StringDisplayableConcept: 'static {
         &self,
         context: &ModelObject,
         metadata: Option<&KeyStore>,
-    ) -> windows_core::Result<String>;
+    ) -> windows_core::Result<BSTR>;
 }
 
 /// Implements `IEquatableConcept` so objects can be compared for equality.
@@ -172,7 +172,7 @@ pub trait ConstructableConcept: 'static {
 /// Implements `IDeconstructableConcept` so objects can be recreated from arguments.
 pub trait DeconstructableConcept: 'static {
     /// Returns the name of the constructable model that can recreate `context`.
-    fn constructable_model_name(&self, context: &ModelObject) -> windows_core::Result<String>;
+    fn constructable_model_name(&self, context: &ModelObject) -> windows_core::Result<&str>;
     /// Returns the constructor arguments that recreate `context`.
     ///
     /// Must return the same number of arguments each time it is called for
@@ -291,11 +291,12 @@ impl IDataModelConcept_Impl for DataModelConceptObject_Impl {
     }
 
     fn GetName(&self) -> windows_core::Result<BSTR> {
-        self.inner
+        let name = self
+            .inner
             .get()?
             .name()
-            .map(BSTR::from)
-            .ok_or_else(|| ModelErrorKind::NotImplemented.into_windows_error())
+            .ok_or_else(|| ModelErrorKind::NotImplemented.into_windows_error())?;
+        crate::bstr_from_str(name)
     }
 }
 
@@ -601,7 +602,6 @@ impl IStringDisplayableConcept_Impl for StringDisplayableConceptObject_Impl {
         self.inner
             .get()?
             .to_display_string(object(&context)?, metadata.as_ref().map(KeyStore::from_ref))
-            .map(BSTR::from)
     }
 }
 
@@ -740,9 +740,10 @@ impl IDeconstructableConcept_Impl for DeconstructableConceptObject_Impl {
         let outcome = self
             .inner
             .get()
-            .and_then(|inner| inner.constructable_model_name(object(&context)?));
+            .and_then(|inner| inner.constructable_model_name(object(&context)?))
+            .and_then(crate::bstr_from_str);
         let (value, status) = match outcome {
-            Ok(name) => (BSTR::from(name), S_OK),
+            Ok(name) => (name, S_OK),
             Err(error) => (BSTR::new(), error.code()),
         };
         // SAFETY: `model_name` is a non-null out slot that may be

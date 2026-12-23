@@ -7,10 +7,11 @@ use dbgmodel_sys::concepts::{
 };
 use dbgmodel_sys::{Concept, IntrinsicScalar, ModelObject, E_NOT_SET};
 use windows::Win32::Foundation::{E_BOUNDS, E_INVALIDARG, E_NOINTERFACE};
+use windows_core::BSTR;
 
-use crate::error::wide;
+use crate::name::wide;
 use crate::{
-    Error, Host, HostContext, Intrinsic, Location, Metadata, ObjectKind, RawSearchFlags,
+    Error, Host, HostContext, Intrinsic, Location, Metadata, Name, ObjectKind, RawSearchFlags,
     SymbolKind, Type,
 };
 
@@ -81,9 +82,9 @@ impl Object {
 
     /// Stores `value` and `metadata` under `key` directly, without running
     /// property setters (`IModelObject::SetKey`).
-    pub(crate) fn define_key(
+    pub(crate) fn define_key<'a>(
         &self,
-        key: &str,
+        key: impl Into<Name<'a>>,
         value: &Self,
         metadata: Option<&Metadata>,
     ) -> Result<(), Error> {
@@ -123,11 +124,10 @@ impl Object {
             .map_err(|error| Error::from_windows("IModelObject::GetIntrinsicValueAs failed", error))
     }
 
-    /// Converts the object's UTF-16 string to Rust UTF-8.
-    pub(crate) fn intrinsic_string(&self) -> Result<String, Error> {
+    /// Read the stored value rather than asking DbgModel to coerce it to text.
+    pub(crate) fn intrinsic_bstr(&self) -> Result<BSTR, Error> {
         match self.sys_intrinsic()? {
-            dbgmodel_sys::Intrinsic::String(value) => String::try_from(value)
-                .map_err(|_| Error::new(E_INVALIDARG, "DbgModel string contains invalid UTF-16")),
+            dbgmodel_sys::Intrinsic::String(value) => Ok(value),
             _ => Err(Error::new(
                 E_INVALIDARG,
                 "DbgModel object does not contain a string",
@@ -153,10 +153,10 @@ impl Object {
 
     /// Reads a native (symbol-backed) value by name, without consulting data
     /// models.
-    pub fn get_raw_value(
+    pub fn get_raw_value<'a>(
         &self,
         kind: SymbolKind,
-        name: &str,
+        name: impl Into<Name<'a>>,
         search_flags: RawSearchFlags,
     ) -> Result<Self, Error> {
         let name = wide(name)?;
@@ -167,7 +167,7 @@ impl Object {
     }
 
     /// Reads a native field by name.
-    pub fn field_value(&self, name: &str) -> Result<Self, Error> {
+    pub fn field_value<'a>(&self, name: impl Into<Name<'a>>) -> Result<Self, Error> {
         self.get_raw_value(SymbolKind::Field, name, RawSearchFlags::NONE)
     }
 
@@ -177,10 +177,10 @@ impl Object {
     }
 
     /// Returns a reference to a native (symbol-backed) value by name.
-    pub fn get_raw_reference(
+    pub fn get_raw_reference<'a>(
         &self,
         kind: SymbolKind,
-        name: &str,
+        name: impl Into<Name<'a>>,
         search_flags: RawSearchFlags,
     ) -> Result<Self, Error> {
         let name = wide(name)?;
@@ -348,7 +348,7 @@ impl<'h> ObjectRef<'h> {
     }
 
     /// Reads a key's value, running property accessors.
-    pub fn get_key(&self, key: &str) -> Result<Self, Error> {
+    pub fn get_key<'a>(&self, key: impl Into<Name<'a>>) -> Result<Self, Error> {
         let key = wide(key)?;
         self.sys()
             .key_value(&key)
@@ -357,7 +357,7 @@ impl<'h> ObjectRef<'h> {
     }
 
     /// Reads a key's value; `None` if DbgModel reports it as missing or unset.
-    pub fn try_get_key_value(&self, key: &str) -> Result<Option<Self>, Error> {
+    pub fn try_get_key_value<'a>(&self, key: impl Into<Name<'a>>) -> Result<Option<Self>, Error> {
         let key = wide(key)?;
         match self.sys().key_value(&key) {
             Ok(value) => Ok(Some(self.bind(value))),
@@ -371,7 +371,10 @@ impl<'h> ObjectRef<'h> {
     }
 
     /// Reads a key's value and its metadata.
-    pub fn get_key_with_metadata(&self, key: &str) -> Result<(Self, Option<Metadata>), Error> {
+    pub fn get_key_with_metadata<'a>(
+        &self,
+        key: impl Into<Name<'a>>,
+    ) -> Result<(Self, Option<Metadata>), Error> {
         let key = wide(key)?;
         self.sys()
             .key_value_with_metadata(&key)
@@ -380,7 +383,7 @@ impl<'h> ObjectRef<'h> {
     }
 
     /// Returns a reference to a key.
-    pub fn get_key_reference(&self, key: &str) -> Result<Self, Error> {
+    pub fn get_key_reference<'a>(&self, key: impl Into<Name<'a>>) -> Result<Self, Error> {
         let key = wide(key)?;
         self.sys()
             .key_reference(&key)
@@ -389,7 +392,10 @@ impl<'h> ObjectRef<'h> {
     }
 
     /// Reads a key without running property accessors.
-    pub fn get_key_object(&self, key: &str) -> Result<(Self, Option<Metadata>), Error> {
+    pub fn get_key_object<'a>(
+        &self,
+        key: impl Into<Name<'a>>,
+    ) -> Result<(Self, Option<Metadata>), Error> {
         let key = wide(key)?;
         self.sys()
             .key_with_metadata(&key)
@@ -398,7 +404,7 @@ impl<'h> ObjectRef<'h> {
     }
 
     /// Assigns an existing key's value, running its property setter if present.
-    pub fn set_key_value(&self, key: &str, value: &Object) -> Result<(), Error> {
+    pub fn set_key_value<'a>(&self, key: impl Into<Name<'a>>, value: &Object) -> Result<(), Error> {
         let key = wide(key)?;
         self.sys()
             .set_key_value(&key, &value.0)
@@ -406,9 +412,9 @@ impl<'h> ObjectRef<'h> {
     }
 
     /// Defines, replaces, or shadows a key without calling a property setter.
-    pub fn define_key(
+    pub fn define_key<'a>(
         &self,
-        key: &str,
+        key: impl Into<Name<'a>>,
         value: &Object,
         metadata: Option<&Metadata>,
     ) -> Result<(), Error> {
@@ -489,7 +495,11 @@ impl<'h> ObjectRef<'h> {
     }
 
     /// Looks up a method by name and calls it with this object as its context.
-    pub fn call_method(&self, name: &str, arguments: &[Object]) -> Result<Self, Error> {
+    pub fn call_method<'a>(
+        &self,
+        name: impl Into<Name<'a>>,
+        arguments: &[Object],
+    ) -> Result<Self, Error> {
         self.get_key(name)?.call(self, arguments)
     }
 
@@ -539,18 +549,23 @@ impl<'h> ObjectRef<'h> {
 
     /// Converts the object to its display string.
     pub fn to_display_string(&self, metadata: Option<&Metadata>) -> Result<String, Error> {
-        let displayable = self.concept::<StringDisplayableConcept>()?;
-        self.display_string(&displayable, metadata)
+        self.to_display_bstr(metadata)
+            .map(|value| value.to_string())
     }
 
-    fn display_string(
+    /// Returns the engine's display string without converting it to UTF-8.
+    pub fn to_display_bstr(&self, metadata: Option<&Metadata>) -> Result<BSTR, Error> {
+        let displayable = self.concept::<StringDisplayableConcept>()?;
+        self.display_bstr(&displayable, metadata)
+    }
+
+    fn display_bstr(
         &self,
         displayable: &StringDisplayableConcept,
         metadata: Option<&Metadata>,
-    ) -> Result<String, Error> {
+    ) -> Result<BSTR, Error> {
         displayable
             .to_display_string(self.sys(), metadata.map(Metadata::as_sys))
-            .map(|value| value.to_string())
             .map_err(|error| {
                 Error::from_windows("IStringDisplayableConcept::ToDisplayString failed", error)
             })
@@ -561,12 +576,18 @@ impl<'h> ObjectRef<'h> {
         &self,
         metadata: Option<&Metadata>,
     ) -> Result<Option<String>, Error> {
+        self.try_to_display_bstr(metadata)
+            .map(|value| value.map(|text| text.to_string()))
+    }
+
+    /// Like [`Self::try_to_display_string`], but preserves native UTF-16.
+    pub fn try_to_display_bstr(&self, metadata: Option<&Metadata>) -> Result<Option<BSTR>, Error> {
         let displayable = match self.concept::<StringDisplayableConcept>() {
             Ok(displayable) => displayable,
             Err(error) if error.hresult() == E_NOINTERFACE => return Ok(None),
             Err(error) => return Err(error),
         };
-        match self.display_string(&displayable, metadata) {
+        match self.display_bstr(&displayable, metadata) {
             Ok(value) => Ok(Some(value)),
             Err(error) if error.hresult() == E_NOT_SET => Ok(None),
             Err(error) => Err(error),

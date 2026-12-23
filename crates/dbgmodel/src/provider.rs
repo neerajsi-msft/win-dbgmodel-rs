@@ -51,7 +51,7 @@ impl<'a> Member<'a> {
         let metadata = match self.help {
             Some(help) => {
                 let store = Metadata::new(host, None)?;
-                store.set_key("Help", &host.box_value(help)?, None)?;
+                store.set_key(crate::w!("Help"), &host.box_value(help)?, None)?;
                 Some(store)
             }
             None => None,

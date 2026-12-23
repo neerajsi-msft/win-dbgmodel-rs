@@ -1,3 +1,7 @@
+use widestring::U16CStr;
+use windows::Win32::Foundation::E_INVALIDARG;
+use windows_core::BSTR;
+
 use crate::macro_support::{check_arity, unbox_argument};
 use crate::{Error, Host, Intrinsic, Object, ObjectKind, ObjectRef};
 
@@ -137,7 +141,7 @@ impl<T: UnboxObject> UnboxObject for Option<T> {
 
 impl BoxObject for &str {
     fn box_object(self, host: &Host<'_>) -> Result<Object, Error> {
-        host.intrinsic(&dbgmodel_sys::Intrinsic::String(self.into()))
+        dbgmodel_sys::bstr_from_str(self)?.box_object(host)
     }
 }
 
@@ -155,7 +159,37 @@ impl BoxObject for String {
 
 impl UnboxObject for String {
     fn unbox_object(object: &Object) -> Result<Self, Error> {
-        object.intrinsic_string()
+        String::try_from(object.intrinsic_bstr()?)
+            .map_err(|_| Error::new(E_INVALIDARG, "DbgModel string contains invalid UTF-16"))
+    }
+}
+
+/// Transfers the BSTR without transcoding or cloning it.
+impl BoxObject for BSTR {
+    fn box_object(self, host: &Host<'_>) -> Result<Object, Error> {
+        host.intrinsic(dbgmodel_sys::Intrinsic::String(self))
+    }
+}
+
+impl BoxObject for &BSTR {
+    fn box_object(self, host: &Host<'_>) -> Result<Object, Error> {
+        host.manager()
+            .string_object(self)
+            .map(Object::from_sys)
+            .map_err(|error| Error::from_windows("CreateIntrinsicObject failed", error))
+    }
+}
+
+impl BoxObject for &U16CStr {
+    fn box_object(self, host: &Host<'_>) -> Result<Object, Error> {
+        BSTR::from_wide(self.as_slice()).box_object(host)
+    }
+}
+
+/// Preserves the original UTF-16 code units, including unpaired surrogates.
+impl UnboxObject for BSTR {
+    fn unbox_object(object: &Object) -> Result<Self, Error> {
+        object.intrinsic_bstr()
     }
 }
 
@@ -240,6 +274,7 @@ std_conversions!(
     f32,
     f64,
     String,
+    BSTR,
     crate::HostContext
 );
 

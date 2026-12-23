@@ -1,8 +1,8 @@
 use dbgmodel_sys::{KeyStore, ModelError};
 use windows::Win32::Foundation::E_BOUNDS;
 
-use crate::error::wide;
-use crate::{Error, Host, Object, ObjectRef};
+use crate::name::wide;
+use crate::{Error, Host, Name, Object, ObjectRef};
 
 /// An owned DbgModel key store used for metadata.
 #[repr(transparent)]
@@ -37,16 +37,20 @@ impl Metadata {
 
     /// Reads a metadata key. Key values may be properties, so this takes
     /// the host.
-    pub fn get_key<'h>(&self, host: &'h Host<'_>, key: &str) -> Result<ObjectRef<'h>, Error> {
+    pub fn get_key<'h, 'a>(
+        &self,
+        host: &'h Host<'_>,
+        key: impl Into<Name<'a>>,
+    ) -> Result<ObjectRef<'h>, Error> {
         let value = self.key_value(key)?.map_err(key_error)?;
         Ok(ObjectRef::new(host, value))
     }
 
     /// Reads a metadata key, returning `None` if it is not set.
-    pub fn try_get_key<'h>(
+    pub fn try_get_key<'h, 'a>(
         &self,
         host: &'h Host<'_>,
-        key: &str,
+        key: impl Into<Name<'a>>,
     ) -> Result<Option<ObjectRef<'h>>, Error> {
         match self.key_value(key)? {
             Ok(value) => Ok(Some(ObjectRef::new(host, value))),
@@ -55,7 +59,7 @@ impl Metadata {
         }
     }
 
-    fn key_value(&self, key: &str) -> Result<Result<Object, ModelError>, Error> {
+    fn key_value<'a>(&self, key: impl Into<Name<'a>>) -> Result<Result<Object, ModelError>, Error> {
         let key = wide(key)?;
         Ok(self
             .0
@@ -64,9 +68,9 @@ impl Metadata {
     }
 
     /// Sets a metadata key.
-    pub fn set_key(
+    pub fn set_key<'a>(
         &self,
-        key: &str,
+        key: impl Into<Name<'a>>,
         value: &Object,
         metadata: Option<&Metadata>,
     ) -> Result<(), Error> {

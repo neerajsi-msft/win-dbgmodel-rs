@@ -1,6 +1,6 @@
 use std::mem::ManuallyDrop;
 
-use windows::Win32::Foundation::VARIANT_BOOL;
+use windows::Win32::Foundation::{E_OUTOFMEMORY, VARIANT_BOOL};
 use windows::Win32::System::Variant::{
     VARENUM, VARIANT, VARIANT_0, VARIANT_0_0, VARIANT_0_0_0, VT_BOOL, VT_BSTR, VT_EMPTY, VT_I1,
     VT_I2, VT_I4, VT_I8, VT_INT, VT_R4, VT_R8, VT_UI1, VT_UI2, VT_UI4, VT_UI8, VT_UINT, VT_UNKNOWN,
@@ -8,6 +8,33 @@ use windows::Win32::System::Variant::{
 use windows_core::{IUnknown, BSTR};
 
 use crate::error::{invalid_argument, required};
+
+/// Encodes UTF-8 directly into an owned BSTR, preserving embedded NULs.
+pub fn bstr_from_str(text: &str) -> windows_core::Result<BSTR> {
+    // The projected SysAllocStringLen takes a slice, so it cannot request
+    // a nonempty allocation with a null source.
+    windows_core::link!("oleaut32.dll" "system" fn SysAllocStringLen(source: *const u16, len: u32) -> *mut u16);
+
+    if text.is_empty() {
+        return Ok(BSTR::new());
+    }
+    let len = text.encode_utf16().count();
+    // The BSTR length prefix counts bytes, not UTF-16 code units.
+    if len > (u32::MAX as usize / 2) || len > (isize::MAX as usize / 2) {
+        return Err(invalid_argument());
+    }
+    // SAFETY: a null source requests space for `len` units plus a terminator.
+    let buffer = unsafe { SysAllocStringLen(std::ptr::null(), len as u32) };
+    if buffer.is_null() {
+        return Err(E_OUTOFMEMORY.into());
+    }
+    for (index, unit) in text.encode_utf16().enumerate() {
+        // SAFETY: the same immutable text yielded exactly `len` units above.
+        unsafe { buffer.wrapping_add(index).write(unit) };
+    }
+    // SAFETY: the BSTR is fully initialized and ownership transfers once.
+    Ok(unsafe { BSTR::from_raw(buffer) })
+}
 
 /// An owned copy of a DbgModel intrinsic value.
 ///
@@ -165,28 +192,28 @@ impl IntrinsicVariant {
     ///
     /// Interface boxing uses the manager's kind-specific constructors.
     /// Empty and unsupported values have no encoding.
-    pub(crate) fn encode(value: &Intrinsic) -> windows_core::Result<Self> {
+    pub(crate) fn encode(value: Intrinsic) -> windows_core::Result<Self> {
         let (vt, payload) = match value {
             Intrinsic::Bool(value) => (
                 VT_BOOL,
                 VARIANT_0_0_0 {
-                    boolVal: VARIANT_BOOL(if *value { -1 } else { 0 }),
+                    boolVal: VARIANT_BOOL(if value { -1 } else { 0 }),
                 },
             ),
-            Intrinsic::I8(value) => (VT_I1, VARIANT_0_0_0 { cVal: *value }),
-            Intrinsic::I16(value) => (VT_I2, VARIANT_0_0_0 { iVal: *value }),
-            Intrinsic::I32(value) => (VT_I4, VARIANT_0_0_0 { lVal: *value }),
-            Intrinsic::I64(value) => (VT_I8, VARIANT_0_0_0 { llVal: *value }),
-            Intrinsic::U8(value) => (VT_UI1, VARIANT_0_0_0 { bVal: *value }),
-            Intrinsic::U16(value) => (VT_UI2, VARIANT_0_0_0 { uiVal: *value }),
-            Intrinsic::U32(value) => (VT_UI4, VARIANT_0_0_0 { ulVal: *value }),
-            Intrinsic::U64(value) => (VT_UI8, VARIANT_0_0_0 { ullVal: *value }),
-            Intrinsic::F32(value) => (VT_R4, VARIANT_0_0_0 { fltVal: *value }),
-            Intrinsic::F64(value) => (VT_R8, VARIANT_0_0_0 { dblVal: *value }),
+            Intrinsic::I8(value) => (VT_I1, VARIANT_0_0_0 { cVal: value }),
+            Intrinsic::I16(value) => (VT_I2, VARIANT_0_0_0 { iVal: value }),
+            Intrinsic::I32(value) => (VT_I4, VARIANT_0_0_0 { lVal: value }),
+            Intrinsic::I64(value) => (VT_I8, VARIANT_0_0_0 { llVal: value }),
+            Intrinsic::U8(value) => (VT_UI1, VARIANT_0_0_0 { bVal: value }),
+            Intrinsic::U16(value) => (VT_UI2, VARIANT_0_0_0 { uiVal: value }),
+            Intrinsic::U32(value) => (VT_UI4, VARIANT_0_0_0 { ulVal: value }),
+            Intrinsic::U64(value) => (VT_UI8, VARIANT_0_0_0 { ullVal: value }),
+            Intrinsic::F32(value) => (VT_R4, VARIANT_0_0_0 { fltVal: value }),
+            Intrinsic::F64(value) => (VT_R8, VARIANT_0_0_0 { dblVal: value }),
             Intrinsic::String(value) => (
                 VT_BSTR,
                 VARIANT_0_0_0 {
-                    bstrVal: ManuallyDrop::new(value.clone()),
+                    bstrVal: ManuallyDrop::new(value),
                 },
             ),
             Intrinsic::Empty | Intrinsic::Unknown(_) | Intrinsic::Unsupported(_) => {
@@ -349,9 +376,9 @@ mod tests {
 
     #[test]
     fn typed_pointer_takes_reject_other_tags() {
-        let string = IntrinsicVariant::encode(&Intrinsic::String(BSTR::from("s"))).unwrap();
+        let string = IntrinsicVariant::encode(Intrinsic::String(BSTR::from("s"))).unwrap();
         assert_eq!(&*string.into_bstr().unwrap(), &*BSTR::from("s"));
-        let number = IntrinsicVariant::encode(&Intrinsic::U32(1)).unwrap();
+        let number = IntrinsicVariant::encode(Intrinsic::U32(1)).unwrap();
         assert_eq!(number.into_unknown().unwrap_err().code(), E_INVALIDARG);
         let null = IntrinsicVariant::from_parts(
             VT_UNKNOWN,
@@ -364,7 +391,7 @@ mod tests {
 
     #[test]
     fn scalar_conversion_requires_the_requested_tag() {
-        let value = IntrinsicVariant::encode(&Intrinsic::I32(-42)).unwrap();
+        let value = IntrinsicVariant::encode(Intrinsic::I32(-42)).unwrap();
         assert_eq!(value.decode_scalar::<i32>().unwrap(), -42);
         assert_eq!(
             value.decode_scalar::<u32>().unwrap_err().code(),
@@ -395,20 +422,19 @@ mod tests {
             Intrinsic::String(BSTR::from("text")),
         ] {
             assert_eq!(
-                IntrinsicVariant::encode(&value).unwrap().to_intrinsic(),
+                IntrinsicVariant::encode(value.clone())
+                    .unwrap()
+                    .to_intrinsic(),
                 value
             );
         }
     }
 
     #[test]
-    fn owned_string_preserves_utf16_and_moves_from_variant() {
-        let string = Intrinsic::String(BSTR::from_wide(&[0x0041, 0xd800, 0x0042]));
-        let variant = IntrinsicVariant::encode(&string).unwrap();
-        let pointer = match variant.view() {
-            IntrinsicRef::String(value) => value.as_ptr(),
-            _ => unreachable!(),
-        };
+    fn owned_string_preserves_utf16_and_moves_through_variant() {
+        let string = BSTR::from_wide(&[0x0041, 0xd800, 0x0042]);
+        let pointer = string.as_ptr();
+        let variant = IntrinsicVariant::encode(Intrinsic::String(string)).unwrap();
 
         match variant.into_intrinsic() {
             Intrinsic::String(value) => {
@@ -421,7 +447,7 @@ mod tests {
 
     #[test]
     fn owned_view_borrows_the_variants_string_in_place() {
-        let variant = IntrinsicVariant::encode(&Intrinsic::String(BSTR::from("owned"))).unwrap();
+        let variant = IntrinsicVariant::encode(Intrinsic::String(BSTR::from("owned"))).unwrap();
         let pointer = match variant.view() {
             IntrinsicRef::String(value) => value.as_ptr(),
             _ => unreachable!(),
@@ -442,7 +468,7 @@ mod tests {
             Intrinsic::Unknown(None),
             Intrinsic::Unsupported(VARENUM(0x4000)),
         ] {
-            assert!(IntrinsicVariant::encode(&value).is_err());
+            assert!(IntrinsicVariant::encode(value).is_err());
         }
     }
 }

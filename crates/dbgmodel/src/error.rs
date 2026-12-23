@@ -1,5 +1,4 @@
-use widestring::U16CString;
-use windows::Win32::Foundation::{E_ABORT, E_BOUNDS, E_FAIL, E_INVALIDARG};
+use windows::Win32::Foundation::{E_ABORT, E_BOUNDS, E_FAIL};
 use windows_core::HRESULT;
 
 use crate::{Host, Object};
@@ -110,11 +109,6 @@ impl Error {
     }
 }
 
-/// Converts a Rust string to the NUL-terminated UTF-16 form DbgModel expects.
-pub(crate) fn wide(value: &str) -> Result<U16CString, Error> {
-    U16CString::from_str(value)
-        .map_err(|_| Error::new(E_INVALIDARG, "string contains an interior NUL character"))
-}
 impl std::fmt::Debug for Error {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter

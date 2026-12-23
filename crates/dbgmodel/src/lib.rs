@@ -54,6 +54,13 @@
 //! returns `ObjectRef`s. [`Metadata`] key reads take the host explicitly.
 //! Inspecting an existing symbol, type or module needs no host.
 //!
+//! # Strings
+//!
+//! Use `&str` for names or [`w!`] for a pre-encoded key literal. For
+//! string values, [`BSTR`] supports boxing and unboxing without transcoding.
+//! [`ObjectRef::to_display_bstr`] and [`TypedInstanceModel::add_display_bstr`]
+//! preserve UTF-16 even when it cannot be represented as a Rust `String`.
+//!
 //! # Debugger targets
 //!
 //! [`Host::current_target_kind`], [`Host::current_dump_path`] and
@@ -143,6 +150,7 @@ mod host;
 mod intrinsic;
 mod macro_support;
 mod metadata;
+mod name;
 mod object;
 mod provider;
 mod symbols;
@@ -167,6 +175,7 @@ pub use extension::{__private, Extension};
 pub use host::Host;
 pub use intrinsic::Intrinsic;
 pub use metadata::Metadata;
+pub use name::Name;
 pub use object::{
     IteratedObject, Key, KeyEnumerator, ModelIterator, Object, ObjectRef, RawEnumerator, RawValue,
 };
@@ -177,8 +186,10 @@ pub use types::{
     ArrayDimension, CallingConventionKind, IntrinsicKind, LanguageKind, Location, LocationKind,
     ObjectKind, PointerKind, RawSearchFlags, SymbolKind, TypeKind, VarArgsKind,
 };
+pub use widestring::{u16cstr as w, U16CStr, U16CString};
 pub use windows::Win32::System::Variant::VARENUM as VariantType;
 pub use windows_core;
+pub use windows_core::BSTR;
 
 pub use provider::{
     ExtensionModel, FunctionAlias, Getter, InstanceModel, Member, Method, Setter,

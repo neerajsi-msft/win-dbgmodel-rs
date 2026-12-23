@@ -8,8 +8,10 @@ use windows::Win32::System::Diagnostics::Debug::Extensions::{
     Location, ModelObjectKind, ObjectContext, ObjectIntrinsic, ObjectMethod,
     ObjectPropertyAccessor,
 };
-use windows::Win32::System::Variant::{VARIANT, VARIANT_0, VARIANT_0_0, VARIANT_0_0_0, VT_UNKNOWN};
-use windows_core::{Interface, PCWSTR};
+use windows::Win32::System::Variant::{
+    VARENUM, VARIANT, VARIANT_0, VARIANT_0_0, VARIANT_0_0_0, VT_BSTR, VT_UNKNOWN,
+};
+use windows_core::{Interface, BSTR, PCWSTR};
 
 use crate::concepts::{DataModelConcept, ModelMethod, PropertyAccessor};
 use crate::error::{required, ModelErrorKind};
@@ -122,8 +124,9 @@ impl DataModelManager {
 
     /// Boxes a scalar or string value as an intrinsic object.
     ///
-    /// Interface values must use the kind-specific constructors below.
-    pub fn intrinsic_object(&self, value: &Intrinsic) -> windows_core::Result<ModelObject> {
+    /// Moves a string's BSTR into the input VARIANT. Interface values must
+    /// use the kind-specific constructors below.
+    pub fn intrinsic_object(&self, value: Intrinsic) -> windows_core::Result<ModelObject> {
         let variant = IntrinsicVariant::encode(value)?;
         // SAFETY: live receiver; `variant` is initialized and outlives the call. DbgModel copies
         // the input VARIANT (VariantCopy), so the local retains ownership and clears its payload
@@ -133,6 +136,15 @@ impl DataModelManager {
                 .CreateIntrinsicObject(ObjectIntrinsic, variant.as_raw())
         }
         .map(ModelObject)
+    }
+
+    /// Boxes a borrowed BSTR without making a temporary copy of its contents.
+    pub fn string_object(&self, value: &BSTR) -> windows_core::Result<ModelObject> {
+        // SAFETY: copy just the handle, not ownership. Neither this slot nor
+        // the temporary VARIANT is dropped; `value` lives through VariantCopy.
+        let bstr = ManuallyDrop::new(unsafe { std::ptr::read(value) });
+        // SAFETY: VT_BSTR selects bstrVal and the caller owns the live BSTR.
+        unsafe { self.borrowed_object(ObjectIntrinsic, VT_BSTR, VARIANT_0_0_0 { bstrVal: bstr }) }
     }
 
     /// Boxes a host context as an `ObjectContext` object.
@@ -165,17 +177,32 @@ impl DataModelManager {
         kind: ModelObjectKind,
         interface: &impl Interface,
     ) -> windows_core::Result<ModelObject> {
-        // The temporary owns no reference, so it must never be cleared. windows-rs `VARIANT`
+        // Use the union's raw pointer storage, not an owning IUnknown.
+        // The tag is VT_UNKNOWN, not VT_BYREF.
+        let payload = VARIANT_0_0_0 {
+            byref: interface.as_raw(),
+        };
+        // SAFETY: the caller guarantees the exact interface required by `kind`,
+        // and `interface` keeps it live for the call.
+        unsafe { self.borrowed_object(kind, VT_UNKNOWN, payload) }
+    }
+
+    /// # Safety
+    ///
+    /// The payload must match `kind` and `vt` and remain valid for the call.
+    unsafe fn borrowed_object(
+        &self,
+        kind: ModelObjectKind,
+        vt: VARENUM,
+        payload: VARIANT_0_0_0,
+    ) -> windows_core::Result<ModelObject> {
+        // The temporary owns no payload, so it must never be cleared. windows-rs `VARIANT`
         // clears itself on drop; `ManuallyDrop` suppresses that.
         let mut variant = ManuallyDrop::new(VARIANT {
             Anonymous: VARIANT_0 {
                 Anonymous: ManuallyDrop::new(VARIANT_0_0 {
-                    vt: VT_UNKNOWN,
-                    // Use the union's raw pointer storage, not an owning IUnknown.
-                    // The tag is VT_UNKNOWN, not VT_BYREF.
-                    Anonymous: VARIANT_0_0_0 {
-                        byref: interface.as_raw(),
-                    },
+                    vt,
+                    Anonymous: payload,
                     ..Default::default()
                 }),
             },
@@ -186,8 +213,8 @@ impl DataModelManager {
         // permitted. This rewrite is observed dbgmodel.dll behavior, not a documented contract.
         let raw: *const VARIANT = std::ptr::from_mut::<VARIANT>(&mut variant);
         // SAFETY: live receiver. `raw` points to an initialized, writable VARIANT that outlives the
-        // call, holding the pointer `kind` requires (guaranteed by the caller), which the borrow
-        // keeps alive. DbgModel takes its own references through VariantCopy.
+        // call, holding the live payload `kind` requires (guaranteed by the caller).
+        // DbgModel takes its own copy through VariantCopy.
         unsafe { self.0.CreateIntrinsicObject(kind, raw) }.map(ModelObject)
     }
 
@@ -198,7 +225,7 @@ impl DataModelManager {
         address: u64,
         pointer_type: &HostType,
     ) -> windows_core::Result<ModelObject> {
-        let variant = IntrinsicVariant::encode(&Intrinsic::U64(address))?;
+        let variant = IntrinsicVariant::encode(Intrinsic::U64(address))?;
         match context {
             Some(context) => {
                 let manager: IDataModelManager2 = self.0.cast()?;

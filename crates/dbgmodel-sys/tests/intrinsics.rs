@@ -95,7 +95,7 @@ impl provider::ModelIterator for Counter {
             return Ok(None);
         }
         self.1.set(index + 1);
-        let value = self.0.intrinsic_object(&Intrinsic::U64(index))?;
+        let value = self.0.intrinsic_object(Intrinsic::U64(index))?;
         Ok(Some(IteratedItem {
             indexers: vec![value.clone(); dimensions],
             value,
@@ -105,7 +105,7 @@ impl provider::ModelIterator for Counter {
 }
 
 fn intrinsic(manager: &DataModelManager, value: Intrinsic) -> ModelObject {
-    manager.intrinsic_object(&value).unwrap()
+    manager.intrinsic_object(value).unwrap()
 }
 
 #[test]

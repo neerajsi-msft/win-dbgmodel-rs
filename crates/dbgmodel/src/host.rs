@@ -7,7 +7,7 @@ use dbgmodel_sys::manager::{self as sys_manager, DataModelManager};
 use dbgmodel_sys::{Intrinsic as SysIntrinsic, ModelErrorKind};
 
 use crate::context::HostContext;
-use crate::error::wide;
+use crate::name::wide;
 use crate::{
     Error, Location, Module, Object, ObjectRef, PdbIdentity, TargetKind, Type, TypeKind,
     TypeSignature,
@@ -296,22 +296,22 @@ impl Host<'_> {
     /// Returns the session object for an object holding a host context.
     pub fn session_of(&self, object: &Object) -> Result<ObjectRef<'_>, Error> {
         self.root_namespace()?
-            .get_key("Debugger")?
-            .get_key("Sessions")?
+            .get_key(crate::w!("Debugger"))?
+            .get_key(crate::w!("Sessions"))?
             .index(std::slice::from_ref(object))
     }
 
     /// Returns the process object for an object holding a host context.
     pub fn process_of(&self, object: &Object) -> Result<ObjectRef<'_>, Error> {
         self.session_of(object)?
-            .get_key("Processes")?
+            .get_key(crate::w!("Processes"))?
             .index(std::slice::from_ref(object))
     }
 
     /// Returns the thread object for an object holding a host context.
     pub fn thread_of(&self, object: &Object) -> Result<ObjectRef<'_>, Error> {
         self.process_of(object)?
-            .get_key("Threads")?
+            .get_key(crate::w!("Threads"))?
             .index(std::slice::from_ref(object))
     }
 
@@ -430,7 +430,7 @@ impl Host<'_> {
     }
 
     /// Boxes a scalar or string intrinsic.
-    pub(crate) fn intrinsic(&self, value: &SysIntrinsic) -> Result<Object, Error> {
+    pub(crate) fn intrinsic(&self, value: SysIntrinsic) -> Result<Object, Error> {
         self.manager()
             .intrinsic_object(value)
             .map(Object::from_sys)
