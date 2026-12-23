@@ -1,5 +1,7 @@
 # win-dbgmodel-rs
 
+[![CI](https://github.com/neerajsi-msft/win-dbgmodel-rs/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/neerajsi-msft/win-dbgmodel-rs/actions/workflows/ci.yml)
+
 Rust support for writing WinDbg extensions against the Debugger Data Model
 (DbgModel).
 
