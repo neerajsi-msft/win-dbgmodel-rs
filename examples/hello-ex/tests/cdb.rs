@@ -130,13 +130,16 @@ fn loads_extension_and_evaluates_model_members() {
         "q",
     ]);
     assert!(
-        extension_entry(between(&output, "CHAIN_LOADED", "CHECK_MEMBERS"))
-            .next()
-            .is_some(),
+        extension_entry(
+            between(&output, "CHAIN_LOADED", "CHECK_MEMBERS"),
+            "hello_ex"
+        )
+        .next()
+        .is_some(),
         "{output}"
     );
     assert!(
-        extension_entry(between(&output, "CHAIN_UNLOADED", "FINISHED"))
+        extension_entry(between(&output, "CHAIN_UNLOADED", "FINISHED"), "hello_ex")
             .next()
             .is_none(),
         "{output}"
@@ -213,8 +216,11 @@ fn loads_extension_and_evaluates_model_members() {
         "q",
     ]);
     assert!(
-        extension_entry(between(&output, "CHAIN_PENDING", "CHECK_DETACHED"))
-            .any(|line| line.to_ascii_lowercase().contains("pending unload")),
+        extension_entry(
+            between(&output, "CHAIN_PENDING", "CHECK_DETACHED"),
+            "hello_ex"
+        )
+        .any(|line| line.to_ascii_lowercase().contains("pending unload")),
         "{output}"
     );
     let detached = between(&output, "CHECK_DETACHED", "CHAIN_RELEASED");
@@ -229,7 +235,7 @@ fn loads_extension_and_evaluates_model_members() {
         "{output}"
     );
     assert!(
-        extension_entry(between(&output, "CHAIN_RELEASED", "FINISHED"))
+        extension_entry(between(&output, "CHAIN_RELEASED", "FINISHED"), "hello_ex")
             .next()
             .is_none(),
         "{output}"
@@ -252,18 +258,19 @@ fn between<'a>(output: &'a str, start: &str, end: &str) -> &'a str {
     &tail[..marker_offset(tail, end).0]
 }
 
-fn extension_entry(chain: &str) -> impl Iterator<Item = &str> {
+fn extension_entry<'a>(chain: &'a str, extension: &str) -> impl Iterator<Item = &'a str> {
     let (_, entries) = chain
         .split_once("Extension DLL chain:")
         .expect("expected .chain output");
     let mut lines = entries.lines();
+    let dll = format!("{extension}.dll");
     let entry = lines.find(|line| {
         line.trim_start().split_once(": ").is_some_and(|(name, _)| {
-            name.eq_ignore_ascii_case("hello_ex")
+            name.eq_ignore_ascii_case(extension)
                 || name
                     .rsplit('\\')
                     .next()
-                    .is_some_and(|file| file.eq_ignore_ascii_case("hello_ex.dll"))
+                    .is_some_and(|file| file.eq_ignore_ascii_case(&dll))
         })
     });
     entry

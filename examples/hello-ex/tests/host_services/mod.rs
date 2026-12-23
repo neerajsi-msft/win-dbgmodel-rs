@@ -3,7 +3,7 @@ use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
-use super::{between, cdb_path, load_command, results, run_with_timeout};
+use super::{between, cdb_path, extension_entry, load_command, results, run_with_timeout};
 
 // Redirected console output uses the local code page. CDB's Unicode log
 // preserves both the literal output and the dump name.
@@ -57,6 +57,8 @@ fn host_services_in_live_and_dump_sessions() {
             "dx @$cursession.DumpPath()",
             "dx @$rust_host_probe(1)",
             "!rust_host_probe 1, 2",
+            "dx @$held = @$rust_host_probe",
+            "dx @$held(1, 2, 3)",
             "dx @$cursession.AliasCalls",
             ".echo BEFORE_SYMBOLS",
             "dx @$cursession.FixturePdb()",
@@ -65,9 +67,17 @@ fn host_services_in_live_and_dump_sessions() {
             "dx @$cursession.FixturePdb()",
             "!lmi hello_target",
             ".unload host_services.dll",
+            ".echo CHAIN_PENDING",
+            ".chain",
             ".echo CHECK_REMOVAL",
             "dx @$rust_host_probe()",
             "!rust_host_probe",
+            ".echo CHECK_RETAINED",
+            "dx @$held(1, 2, 3)",
+            "dx @$held = 0",
+            ".unload host_services.dll",
+            ".echo CHAIN_RELEASED",
+            ".chain",
             ".echo REMOVED",
             &format!(".dump /m \"{}\"", first.display()),
         ],
@@ -78,7 +88,8 @@ fn host_services_in_live_and_dump_sessions() {
         ("@$cursession.DumpPath()", "none"),
         ("@$rust_host_probe(1)", "0x1"),
         ("@$rust_host_probe(1, 2)", "0x2"),
-        ("@$cursession.AliasCalls", "0x2"),
+        ("@$held(1, 2, 3)", "0x3"),
+        ("@$cursession.AliasCalls", "0x3"),
     ] {
         assert!(
             results(&live, expression).any(|value| value == expected),
@@ -88,14 +99,35 @@ fn host_services_in_live_and_dump_sessions() {
     assert_eq!(
         live.matches("literal 100% %s %p <b>text</b>\nsecond line \u{03bb}\n")
             .count(),
-        2,
+        3,
         "{live}"
     );
-    let removed = between(&live, "CHECK_REMOVAL", "REMOVED");
+    assert!(
+        extension_entry(
+            between(&live, "CHAIN_PENDING", "CHECK_REMOVAL"),
+            "host_services"
+        )
+        .any(|line| line.to_ascii_lowercase().contains("pending unload")),
+        "{live}"
+    );
+    let removed = between(&live, "CHECK_REMOVAL", "CHECK_RETAINED");
     assert!(
         removed.contains("Use of undefined variable")
             && removed.contains("No export rust_host_probe found"),
         "{removed}"
+    );
+    let retained = between(&live, "CHECK_RETAINED", "CHAIN_RELEASED");
+    assert!(
+        retained
+            .lines()
+            .any(|line| line.trim() == "Error: extension state is no longer available"),
+        "{retained}"
+    );
+    assert!(
+        extension_entry(between(&live, "CHAIN_RELEASED", "REMOVED"), "host_services")
+            .next()
+            .is_none(),
+        "{live}"
     );
 
     let before = between(&live, "BEFORE_SYMBOLS", "AFTER_SYMBOLS");
