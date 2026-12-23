@@ -52,6 +52,17 @@ mod session {
         }
 
         #[dbgmodel::method]
+        fn print_thread_ids(host: &Host) -> Result<u64, Error> {
+            let mut count = 0;
+            for thread in host.current_process()?.get_key("Threads")?.iter()? {
+                let id = thread?.value().get_key("Id")?.unbox::<u64>()?;
+                host.output(&format!("walked thread: {id:x}\n"))?;
+                count += 1;
+            }
+            Ok(count)
+        }
+
+        #[dbgmodel::method]
         fn lookup(host: &Host, context: HostContext) -> Result<String, Error> {
             let current = host.current_context()?;
             if context.is_equal_to(&host.current_process()?.context()?)? {

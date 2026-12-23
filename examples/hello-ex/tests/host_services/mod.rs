@@ -55,6 +55,10 @@ fn host_services_in_live_and_dump_sessions() {
         &[
             "dx @$cursession.TargetKind",
             "dx @$cursession.DumpPath()",
+            ".echo NATIVE_THREADS",
+            "~",
+            ".echo WALK_THREADS",
+            "dx @$cursession.PrintThreadIds()",
             "dx @$rust_host_probe(1)",
             "!rust_host_probe 1, 2",
             "dx @$held = @$rust_host_probe",
@@ -82,6 +86,31 @@ fn host_services_in_live_and_dump_sessions() {
             &format!(".dump /m \"{}\"", first.display()),
         ],
         &[],
+    );
+    let mut native = between(&live, "NATIVE_THREADS", "WALK_THREADS")
+        .lines()
+        .filter_map(|line| line.split_once("Id: "))
+        .map(|(_, rest)| {
+            let (_, tid) = rest
+                .split_whitespace()
+                .next()
+                .unwrap()
+                .split_once('.')
+                .unwrap();
+            u64::from_str_radix(tid, 16).unwrap()
+        })
+        .collect::<Vec<_>>();
+    let mut walked = results(&live, "walked thread")
+        .map(|tid| u64::from_str_radix(tid, 16).unwrap())
+        .collect::<Vec<_>>();
+    native.sort_unstable();
+    walked.sort_unstable();
+    assert!(!native.is_empty(), "{live}");
+    assert_eq!(walked, native, "{live}");
+    assert_eq!(
+        results(&live, "@$cursession.PrintThreadIds()").next(),
+        Some(format!("{:#x}", native.len()).as_str()),
+        "{live}"
     );
     for (expression, expected) in [
         ("@$cursession.TargetKind", "Live"),

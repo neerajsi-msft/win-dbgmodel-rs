@@ -260,6 +260,75 @@ fn raw_iterator(instance: &Object) -> ModelIterator {
 }
 
 #[test]
+fn walking_objects_reads_nested_properties_one_at_a_time() {
+    with_host(|host| {
+        let reads = Rc::new(Cell::new(0));
+        let counter = Rc::clone(&reads);
+        let mut row = TypedInstanceModel::<Option<u64>>::new(host).unwrap();
+        row.add_read_only_property("Detail", move |host, _, id| {
+            counter.set(counter.get() + 1);
+            let id = id.ok_or_else(|| Error::failed("detail unavailable"))?;
+            let detail = host.synthetic_object()?;
+            detail
+                .with(host)
+                .define_key("Id", &host.box_value(id)?, None)?;
+            Ok(detail)
+        })
+        .unwrap();
+
+        let mut collection = TypedInstanceModel::<Vec<Object>>::new(host).unwrap();
+        collection
+            .add_iterable(|_, _, rows| Ok(rows.clone()))
+            .unwrap();
+        let rows = [Some(11), None, Some(33)]
+            .into_iter()
+            .map(|id| row.create_instance(host, id).unwrap())
+            .collect();
+        let instance = collection.create_instance(host, rows).unwrap();
+        let mut ids = instance.with(host).iter().unwrap().map(|item| {
+            item?
+                .value()
+                .get_key("Detail")?
+                .get_key("Id")?
+                .unbox::<u64>()
+        });
+        assert_eq!(reads.get(), 0);
+        assert_eq!(ids.next().unwrap().unwrap(), 11);
+        assert_eq!(reads.get(), 1);
+        // A failed property read is not a failure of the source iterator.
+        assert_eq!(ids.next().unwrap().unwrap_err().hresult(), E_FAIL);
+        assert_eq!(ids.next().unwrap().unwrap(), 33);
+        assert!(ids.next().is_none());
+        assert_eq!(reads.get(), 3);
+    });
+}
+
+#[test]
+fn enumerating_keys_reads_fields_on_object_values() {
+    with_host(|host| {
+        let parent = host.synthetic_object().unwrap();
+        let view = parent.with(host);
+        for (name, id) in [("Left", 11u64), ("Right", 22)] {
+            let child = host.synthetic_object().unwrap();
+            child
+                .with(host)
+                .define_key("Id", &host.box_value(id).unwrap(), None)
+                .unwrap();
+            view.define_key(name, &child, None).unwrap();
+        }
+
+        let mut fields = Vec::new();
+        for key in view.enumerate_key_values().unwrap() {
+            let key = key.unwrap();
+            let id = key.value().get_key("Id").unwrap().unbox::<u64>().unwrap();
+            fields.push((key.name().to_owned(), id));
+        }
+        fields.sort_unstable();
+        assert_eq!(fields, [("Left".to_owned(), 11), ("Right".to_owned(), 22)]);
+    });
+}
+
+#[test]
 fn snapshot_iteration_replays_original_values_on_reset() {
     with_host(|host| {
         let mut model = TypedInstanceModel::<u64>::new(host).unwrap();
