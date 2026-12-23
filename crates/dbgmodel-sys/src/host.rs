@@ -2,8 +2,8 @@
 
 use widestring::U16CStr;
 use windows::Win32::System::Diagnostics::Debug::Extensions::{
-    IDebugHost, IDebugHostContext, IDebugHostEvaluator, IDebugHostExtensibility, IDebugHostSymbols,
-    IDebugHostTypeSignature, IKeyStore, Location, SignatureComparison,
+    IDebugHost, IDebugHostContext, IDebugHostEvaluator, IDebugHostExtensibility, IDebugHostStatus,
+    IDebugHostSymbols, IDebugHostTypeSignature, IKeyStore, Location, SignatureComparison,
 };
 use windows_core::{Interface, PCWSTR};
 
@@ -21,6 +21,13 @@ use crate::symbols::{HostModule, HostSymbolEnumerator, HostType};
 pub struct DebugHost(pub(crate) IDebugHost);
 
 impl DebugHost {
+    /// Checks for a user interrupt on the calling debugger thread.
+    pub fn poll_user_interrupt(&self) -> windows_core::Result<bool> {
+        let status: IDebugHostStatus = self.0.cast()?;
+        // SAFETY: live receiver; the wrapper supplies the boolean out parameter.
+        unsafe { status.PollUserInterrupt() }
+    }
+
     /// Returns the host's current context (session, process, and thread).
     pub fn current_context(&self) -> windows_core::Result<HostContext> {
         // SAFETY: live receiver; windows-rs adopts the AddRef'd [out] interface.

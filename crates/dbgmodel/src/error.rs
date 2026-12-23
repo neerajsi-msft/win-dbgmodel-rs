@@ -1,5 +1,5 @@
 use widestring::U16CString;
-use windows::Win32::Foundation::{E_BOUNDS, E_FAIL, E_INVALIDARG};
+use windows::Win32::Foundation::{E_ABORT, E_BOUNDS, E_FAIL, E_INVALIDARG};
 use windows_core::HRESULT;
 
 use crate::{Host, Object};
@@ -15,6 +15,11 @@ pub struct Error {
 }
 
 impl Error {
+    /// Reports cancellation to the debugger with `E_ABORT`.
+    pub fn aborted(message: impl Into<String>) -> Self {
+        Self::new(E_ABORT, message)
+    }
+
     /// Creates a general failure with a descriptive message.
     pub fn failed(message: impl Into<String>) -> Self {
         Self::new(E_FAIL, message)

@@ -23,6 +23,7 @@
 // used for the call. Queried service interfaces are owned local references.
 
 pub mod concepts;
+pub mod engine;
 mod error;
 pub mod host;
 pub mod key_store;

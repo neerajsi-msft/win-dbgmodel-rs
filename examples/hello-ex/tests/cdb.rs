@@ -6,6 +6,8 @@ use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+mod host_services;
+
 fn cdb_path() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("CDB") {
         let path = PathBuf::from(path);
@@ -61,6 +63,23 @@ fn run_with_timeout(command: &mut Command, timeout: Duration) -> Result<String, 
     }
 }
 
+fn load_command(target: &Path, variable: &str, dll: &str) -> String {
+    let extension = std::env::var_os(variable)
+        .map(PathBuf::from)
+        .unwrap_or_else(|| target.with_file_name(dll));
+    assert!(
+        extension.is_file(),
+        "missing extension DLL: {}",
+        extension.display()
+    );
+
+    // .load interprets escapes in quoted paths.
+    format!(
+        ".load \"{}\"",
+        extension.to_string_lossy().replace('\\', "\\\\")
+    )
+}
+
 #[test]
 fn loads_extension_and_evaluates_model_members() {
     let Some(cdb) = cdb_path() else {
@@ -69,20 +88,7 @@ fn loads_extension_and_evaluates_model_members() {
     };
 
     let target = Path::new(env!("CARGO_BIN_EXE_hello-target"));
-    let extension = std::env::var_os("HELLO_EX_DLL")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| target.with_file_name("hello_ex.dll"));
-    assert!(
-        extension.is_file(),
-        "missing extension DLL: {}",
-        extension.display()
-    );
-
-    // .load interprets escapes in quoted paths.
-    let load = format!(
-        ".load \"{}\"",
-        extension.to_string_lossy().replace('\\', "\\\\")
-    );
+    let load = load_command(target, "HELLO_EX_DLL", "hello_ex.dll");
     let evaluate = |commands: &[&str]| {
         run_with_timeout(
             Command::new(&cdb)

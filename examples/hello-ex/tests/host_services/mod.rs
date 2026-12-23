@@ -1,0 +1,153 @@
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+use std::time::Duration;
+
+use super::{between, cdb_path, load_command, results, run_with_timeout};
+
+// Redirected console output uses the local code page. CDB's Unicode log
+// preserves both the literal output and the dump name.
+fn evaluate(command: &mut Command, log: &Path) -> String {
+    let console = run_with_timeout(command, Duration::from_secs(60)).unwrap();
+    let bytes = fs::read(log).unwrap_or_else(|error| panic!("{error}\n{console}"));
+    let (pairs, remainder) = bytes.as_chunks::<2>();
+    assert!(remainder.is_empty(), "truncated CDB log\n{console}");
+    let words = pairs
+        .iter()
+        .copied()
+        .map(u16::from_le_bytes)
+        .collect::<Vec<_>>();
+    String::from_utf16(&words).unwrap().replace("\r\n", "\n")
+}
+
+#[test]
+fn host_services_in_live_and_dump_sessions() {
+    let Some(cdb) = cdb_path() else {
+        eprintln!("skipping host services: cdb.exe was not found");
+        return;
+    };
+    let target = Path::new(env!("CARGO_BIN_EXE_hello-target"));
+    let load = load_command(target, "HOST_SERVICES_DLL", "host_services.dll");
+    let temp = tempfile::tempdir().unwrap();
+    let first = temp.path().join("target.dmp");
+    let second = temp.path().join("copy-\u{03bb}.dmp");
+    let run = |commands: &[&str], targets: &[&Path]| {
+        let log = temp.path().join("debugger.log");
+        let mut command = Command::new(&cdb);
+        command
+            .arg("-y")
+            .arg(target.parent().unwrap())
+            .arg("-logou")
+            .arg(&log)
+            .arg("-c")
+            .arg(format!("{load}; {}; q", commands.join("; ")));
+        if targets.is_empty() {
+            command.arg(target);
+        } else {
+            for dump in targets {
+                command.arg("-z").arg(dump);
+            }
+        }
+        evaluate(&mut command, &log)
+    };
+
+    let live = run(
+        &[
+            "dx @$cursession.TargetKind",
+            "dx @$cursession.DumpPath()",
+            "dx @$rust_host_probe(1)",
+            "!rust_host_probe 1, 2",
+            ".echo BEFORE_SYMBOLS",
+            "dx @$cursession.FixturePdb()",
+            "ld hello_target",
+            ".echo AFTER_SYMBOLS",
+            "dx @$cursession.FixturePdb()",
+            "!lmi hello_target",
+            ".unload host_services.dll",
+            ".echo CHECK_REMOVAL",
+            "dx @$rust_host_probe()",
+            "!rust_host_probe",
+            ".echo REMOVED",
+            &format!(".dump /m \"{}\"", first.display()),
+        ],
+        &[],
+    );
+    for (expression, expected) in [
+        ("@$cursession.TargetKind", "Live"),
+        ("@$cursession.DumpPath()", "none"),
+        ("@$rust_host_probe(1)", "0x1"),
+        ("@$rust_host_probe(1, 2)", "0x2"),
+    ] {
+        assert!(
+            results(&live, expression).any(|value| value == expected),
+            "{live}"
+        );
+    }
+    assert_eq!(
+        live.matches("literal 100% %s %p <b>text</b>\nsecond line \u{03bb}\n")
+            .count(),
+        2,
+        "{live}"
+    );
+    let removed = between(&live, "CHECK_REMOVAL", "REMOVED");
+    assert!(
+        removed.contains("Use of undefined variable")
+            && removed.contains("No export rust_host_probe found"),
+        "{removed}"
+    );
+
+    let before = between(&live, "BEFORE_SYMBOLS", "AFTER_SYMBOLS");
+    assert_eq!(
+        results(before, "@$cursession.FixturePdb()").next(),
+        Some("unavailable"),
+        "{live}"
+    );
+    let loaded = between(&live, "AFTER_SYMBOLS", "CHECK_REMOVAL");
+    let identity = results(loaded, "@$cursession.FixturePdb()")
+        .next()
+        .expect(loaded);
+    let mut parts = identity.split(':');
+    let guid = parts.next().unwrap();
+    // The fixture's image records the GUID and age of the matching PDB.
+    assert!(loaded.contains(&format!("GUID: {{{guid}}}")), "{loaded}");
+    let age = parts.next().unwrap().parse::<u32>().unwrap();
+    assert!(loaded.contains(&format!("Age: {age}, Pdb:")), "{loaded}");
+    assert_eq!(parts.next(), Some("false"));
+
+    // Identical images and bases in different sessions catch accidental
+    // use of the active target when looking up the saved module.
+    fs::copy(&first, &second).unwrap_or_else(|err| panic!("{err}\n{live}"));
+    let dumps = run(
+        &[
+            "dx @$cursession.TargetKind",
+            "dx @$cursession.DumpPath()",
+            "ld hello_target",
+            "dx @$cursession.FixturePdb()",
+            "dx @$saved = @$cursession.ProcessContext()",
+            "g",
+            "dx @$cursession.Lookup(@$saved)",
+            "dx @$cursession.DumpPath()",
+        ],
+        &[&first, &second],
+    );
+    assert_eq!(
+        results(&dumps, "@$cursession.TargetKind").next(),
+        Some("Dump"),
+        "{dumps}"
+    );
+    assert_eq!(
+        results(&dumps, "@$cursession.FixturePdb()").next(),
+        Some(identity),
+        "{dumps}"
+    );
+    assert_eq!(
+        results(&dumps, "@$cursession.Lookup(@$saved)").next(),
+        Some("module=true type=true object=true rejected=true unchanged=true"),
+        "{dumps}"
+    );
+    let paths = results(&dumps, "@$cursession.DumpPath()")
+        .map(Path::new)
+        .collect::<Vec<_>>();
+    assert_eq!(paths, [first, second], "{dumps}");
+    temp.close().unwrap();
+}

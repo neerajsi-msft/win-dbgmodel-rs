@@ -339,16 +339,31 @@ impl IModelPropertyAccessor_Impl for PropertyAccessorObject_Impl {
 
 // IModelMethod
 
+type MethodCallback = dyn Fn(Option<&ModelObject>, &[ModelObject]) -> ModelResult<ModelObject>;
+
 #[implement(IModelMethod, Agile = false)]
 struct MethodObject {
-    inner: ThreadBound<Rc<dyn ModelMethod>>,
+    inner: ThreadBound<Box<MethodCallback>>,
 }
 
 /// Wraps `implementation` in a COM object implementing `IModelMethod`.
 pub fn method_object(implementation: Rc<impl ModelMethod>) -> concepts::ModelMethod {
+    callable(Box::new(move |context, arguments| {
+        implementation.call(context.ok_or(E_POINTER)?, arguments)
+    }))
+}
+
+/// Boxes a standalone function. Unlike a method, it needs no receiver.
+pub fn function_object(
+    function: impl Fn(&[ModelObject]) -> ModelResult<ModelObject> + 'static,
+) -> concepts::ModelMethod {
+    callable(Box::new(move |_, arguments| function(arguments)))
+}
+
+fn callable(callback: Box<MethodCallback>) -> concepts::ModelMethod {
     concepts::ModelMethod(
         ComObject::new(MethodObject {
-            inner: ThreadBound::new(implementation),
+            inner: ThreadBound::new(callback),
         })
         .into_interface(),
     )
@@ -365,11 +380,12 @@ impl IModelMethod_Impl for MethodObject_Impl {
     ) -> windows_core::Result<()> {
         let outcome = (|| -> ModelResult<ModelObject> {
             let inner = self.inner.get()?;
-            let context = object(&context)?;
+            // IModelMethod::Call permits a null receiver for function aliases.
+            let context = context.as_ref().map(ModelObject::from_ref);
             // SAFETY: IModelMethod::Call passes `argument_count` initialized
             // arguments in `arguments`, valid for the duration of the call.
             let arguments = unsafe { read_input_array(argument_count, arguments) }?;
-            inner.call(context, arguments)
+            inner(context, arguments)
         })();
         write_metadata(metadata, None)?;
         match outcome {

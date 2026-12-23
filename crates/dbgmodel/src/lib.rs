@@ -44,7 +44,17 @@
 //! arguments, and navigates the debugger namespace
 //! (`host.current_process()`, `host.evaluate_expression(..)`, ...), which
 //! returns `ObjectRef`s. [`Metadata`] key reads take the host explicitly.
-//! Symbol, type and module queries need no host.
+//! Inspecting an existing symbol, type or module needs no host.
+//!
+//! # Debugger targets
+//!
+//! [`Host::current_target_kind`], [`Host::current_dump_path`] and
+//! [`Host::current_target_pdb`] query the active DbgEng target, even in a
+//! callback on another session. For native objects in a saved address space,
+//! pass the same [`HostContext`] to [`Host::find_module_in_context`],
+//! [`Host::find_type_in_context`] and [`Host::create_typed_object`]. In user
+//! mode, capture the context of a process or thread in the session, not just
+//! the session itself.
 //!
 //! # Reentrancy
 //!
@@ -141,6 +151,7 @@ pub use dbgmodel_macros::{
     comparable, constructor, deconstructor, display, equatable, extend, indexer, instance_model,
     iterable, lazy_iterable, method, property, type_extension, type_model,
 };
+pub use dbgmodel_sys::engine::{PdbIdentity, TargetKind};
 pub use dbgmodel_sys::{can_unload, ProviderObjectGuard};
 pub use error::Error;
 pub use extension::__private;

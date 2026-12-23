@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use dbgmodel_sys::concepts::{DataModelConcept, ModelMethod, PropertyAccessor};
@@ -7,7 +8,10 @@ use dbgmodel_sys::{Intrinsic as SysIntrinsic, ModelErrorKind};
 
 use crate::context::HostContext;
 use crate::error::wide;
-use crate::{Error, Location, Module, Object, ObjectRef, Type, TypeKind, TypeSignature};
+use crate::{
+    Error, Location, Module, Object, ObjectRef, PdbIdentity, TargetKind, Type, TypeKind,
+    TypeSignature,
+};
 
 /// The DbgModel interfaces of one engine session.
 ///
@@ -101,8 +105,70 @@ impl Host<'_> {
             .map_err(|error| Error::from_windows("IDebugHost::GetCurrentContext failed", error))
     }
 
+    /// Classifies the active DbgEng target, not a session held by a model object.
+    pub fn current_target_kind(&self) -> Result<TargetKind, Error> {
+        self.debug_host().current_target_kind().map_err(|error| {
+            Error::from_windows("querying the current debuggee type failed", error)
+        })
+    }
+
+    /// The active dump's primary file name, if DbgEng supplies an absolute path.
+    /// Live targets and dumps without a usable name return `None`.
+    pub fn current_dump_path(&self) -> Result<Option<PathBuf>, Error> {
+        self.debug_host()
+            .current_dump_path()
+            .map_err(|error| Error::from_windows("querying the current dump path failed", error))
+    }
+
+    /// Returns the active module's loaded PDB identity. Deferred, absent or
+    /// non-PDB symbols return `None`. Check [`PdbIdentity::unmatched`] before
+    /// relying on the identity. A different debugger context is rejected:
+    /// DbgEng looks up the image by base address in the current target only.
+    pub fn current_target_pdb(&self, module: &Module) -> Result<Option<PdbIdentity>, Error> {
+        let base = module.base_location()?;
+        // Module contexts are process-scoped, whereas current_context may
+        // include a thread. Compare two module contexts at the same address.
+        let active = self
+            .find_module_by_location(&self.current_context()?, base)?
+            .as_symbol();
+        let requested = module.as_symbol();
+        if !requested.context()?.is_equal_to(&active.context()?)? || !requested.compare(&active)? {
+            return Err(Error::failed("module is not in the current target"));
+        }
+        self.debug_host()
+            .current_target_pdb(base.offset)
+            .map_err(|error| Error::from_windows("querying loaded PDB information failed", error))
+    }
+
+    /// Writes literal Unicode text to the invoking debugger, without adding
+    /// a newline or interpreting format directives or debugger markup.
+    pub fn output(&self, text: &str) -> Result<(), Error> {
+        self.debug_host()
+            .output(&wide(text)?)
+            .map_err(|error| Error::from_windows("writing debugger output failed", error))
+    }
+
+    /// Checks for a user interrupt on the callback thread. After cleanup,
+    /// a cancelled operation can return [`Error::aborted`].
+    pub fn poll_user_interrupt(&self) -> Result<bool, Error> {
+        self.debug_host().poll_user_interrupt().map_err(|error| {
+            Error::from_windows("IDebugHostStatus::PollUserInterrupt failed", error)
+        })
+    }
+
+    /// Finds a module in the current debugger context.
     pub fn find_module(&self, name: &str) -> Result<Module, Error> {
-        let context = self.current_context()?;
+        self.find_module_in_context(&self.current_context()?, name)
+    }
+
+    /// Finds a module only in `context`, without changing the current target.
+    /// For user-mode targets use a process or thread context; the session
+    /// alone does not identify a process address space.
+    pub fn find_module_in_context(
+        &self,
+        context: &HostContext,
+        name: &str,
+    ) -> Result<Module, Error> {
         let name = wide(name)?;
         self.debug_host()
             .find_module_by_name(&context.0, &name)
@@ -126,7 +192,18 @@ impl Host<'_> {
     }
 
     pub fn find_type(&self, module: &str, name: &str) -> Result<Type, Error> {
-        self.find_module(module)?.find_type(name)
+        self.find_type_in_context(&self.current_context()?, module, name)
+    }
+
+    /// Resolves a type only in `context`, without switching targets or falling back.
+    pub fn find_type_in_context(
+        &self,
+        context: &HostContext,
+        module: &str,
+        name: &str,
+    ) -> Result<Type, Error> {
+        self.find_module_in_context(context, module)?
+            .find_type(name)
     }
 
     pub fn type_signature(
@@ -170,6 +247,8 @@ impl Host<'_> {
             })
     }
 
+    /// Registers a [`Self::function_object`] as `@$name(...)` and `!name`.
+    /// Supply the bare name and remove the alias during uninitialization.
     pub fn create_function_alias(&self, name: &str, function: &Object) -> Result<(), Error> {
         let name = wide(name)?;
         self.debug_host()

@@ -67,15 +67,39 @@ struct ClosureMethod {
 
 impl sys_provider::ModelMethod for ClosureMethod {
     fn call(&self, context: &ModelObject, arguments: &[ModelObject]) -> ModelResult<ModelObject> {
-        let arguments = arguments
-            .iter()
-            .cloned()
-            .map(Object::from_sys)
-            .collect::<Vec<_>>();
-        let mut host = Host::new(&self.session);
-        (self.callback)(&mut host, &Object::from_sys(context.clone()), &arguments)
-            .map(Object::into_sys)
-            .map_err(|error| error.into_method_error(&host))
+        invoke(&self.session, arguments, |host, args| {
+            (self.callback)(host, &Object::from_sys(context.clone()), args)
+        })
+    }
+}
+
+fn invoke(
+    session: &Rc<Session>,
+    arguments: &[ModelObject],
+    callback: impl FnOnce(&mut Host<'_>, &[Object]) -> Result<Object, Error>,
+) -> ModelResult<ModelObject> {
+    let arguments = arguments
+        .iter()
+        .cloned()
+        .map(Object::from_sys)
+        .collect::<Vec<_>>();
+    let mut host = Host::new(session);
+    callback(&mut host, &arguments)
+        .map(Object::into_sys)
+        .map_err(|error| error.into_method_error(&host))
+}
+
+impl Host<'_> {
+    /// Boxes a standalone callback for [`Host::create_function_alias`].
+    /// An alias has no instance; the callback receives only its host and arguments.
+    pub fn function_object(
+        &self,
+        function: impl Fn(&mut Host<'_>, &[Object]) -> Result<Object, Error> + 'static,
+    ) -> Result<Object, Error> {
+        let session = self.session();
+        let method =
+            sys_provider::function_object(move |arguments| invoke(&session, arguments, &function));
+        self.method_object(&method)
     }
 }
 
