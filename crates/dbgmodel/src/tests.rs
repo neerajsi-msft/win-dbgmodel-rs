@@ -57,6 +57,51 @@ fn defining_a_key_is_distinct_from_assigning_it() {
 }
 
 #[test]
+fn display_metadata_reaches_the_provider_for_each_call() {
+    with_host(|host| {
+        let mut model = TypedInstanceModel::<u64>::new(host).unwrap();
+        model
+            .add_display_string(|host, _, value, metadata| {
+                let Some(store) = metadata else {
+                    return Ok(format!("no metadata: {value}"));
+                };
+                let Some(radix) = store.try_get_key(host, "PreferredRadix")? else {
+                    return Ok(format!("no radix: {value}"));
+                };
+                match radix.unbox::<u32>()? {
+                    16 => Ok(format!("{value:#x}")),
+                    10 => Ok(value.to_string()),
+                    _ => Err(Error::failed("unexpected radix")),
+                }
+            })
+            .unwrap();
+        let instance = model.create_instance(host, 42).unwrap();
+        let view = instance.with(host);
+        let defaults = Metadata::new(host, None).unwrap();
+        assert_eq!(
+            view.to_display_string(Some(&defaults)).unwrap(),
+            "no radix: 42"
+        );
+        defaults
+            .set_key("PreferredRadix", &host.box_value(&16u32).unwrap(), None)
+            .unwrap();
+        let options = Metadata::new(host, Some(&defaults)).unwrap();
+        assert_eq!(view.to_display_string(Some(&options)).unwrap(), "0x2a");
+        options
+            .set_key("PreferredRadix", &host.box_value(&10u32).unwrap(), None)
+            .unwrap();
+        assert_eq!(
+            view.try_to_display_string(Some(&options))
+                .unwrap()
+                .as_deref(),
+            Some("42")
+        );
+        assert_eq!(view.to_display_string(Some(&defaults)).unwrap(), "0x2a");
+        assert_eq!(view.to_display_string(None).unwrap(), "no metadata: 42");
+    });
+}
+
+#[test]
 fn optional_key_lookup_does_not_hide_unrelated_provider_errors() {
     with_host(|host| {
         let mut model = TypedInstanceModel::<()>::new(host).unwrap();

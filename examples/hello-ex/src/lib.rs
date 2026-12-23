@@ -7,9 +7,8 @@
 #![cfg(windows)]
 
 use std::cmp::Ordering;
-use std::fmt;
 
-use dbgmodel::{Error, Host, ModelCell, Object, ObjectRef};
+use dbgmodel::{Error, Host, Metadata, ModelCell, Object, ObjectRef};
 
 thread_local! {
     static LOADED_MODULE_EXTENSION: ModelCell<Option<dbgmodel::ExtensionModel>> =
@@ -23,20 +22,11 @@ thread_local! {
 /// Read-only members borrow `&self` and may call the engine. Mutating members
 /// borrow `&mut self`, cannot take a host or `ObjectRef`, and return Rust values
 /// that are boxed after the exclusive borrow ends.
-///
-/// The `display` option uses this type's `Display` implementation. The other
-/// concept attributes below provide iteration, indexing, and comparisons.
 struct SamplePoint {
     value: u64,
 }
 
-impl fmt::Display for SamplePoint {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "SamplePoint({})", self.value)
-    }
-}
-
-#[dbgmodel::instance_model(name = "Rust.DbgModel.SamplePoint", display)]
+#[dbgmodel::instance_model(name = "Rust.DbgModel.SamplePoint")]
 impl SamplePoint {
     #[dbgmodel::constructor]
     fn new(value: u64) -> Self {
@@ -53,6 +43,21 @@ impl SamplePoint {
     #[dbgmodel::property]
     fn value(&self) -> u64 {
         self.value
+    }
+
+    /// `dx @$curprocess.TypedPoint,x` requests hexadecimal formatting.
+    #[dbgmodel::display]
+    fn display(&self, host: &Host, metadata: Option<&Metadata>) -> Result<String, Error> {
+        let radix = match metadata {
+            Some(store) => store.try_get_key(host, "PreferredRadix")?,
+            None => None,
+        };
+        let value = self.value;
+        Ok(match radix.map(|r| r.unbox::<u32>()).transpose()? {
+            Some(16) => format!("SamplePoint({value:#x})"),
+            Some(8) => format!("SamplePoint({value:#o})"),
+            _ => format!("SamplePoint({value})"),
+        })
     }
 
     #[dbgmodel::property]

@@ -108,6 +108,8 @@ fn expand_target(target: Target, attributes: TokenStream, item: TokenStream) -> 
 /// `E_ILLEGAL_METHOD_CALL`.
 ///
 /// Constructors take no receiver and may take a `&Host` or `&mut Host`.
+/// A `#[display]` member can take a final `Option<&Metadata>` to read the
+/// caller's formatting preferences, such as `PreferredRadix`.
 ///
 /// Supported member attributes: `#[property]`, `#[method]`, `#[display]`,
 /// `#[iterable]`, `#[lazy_iterable]`, `#[indexer]`, `#[equatable]`, `#[comparable]`,
@@ -574,8 +576,15 @@ fn expand_instance_model(
             "display" => {
                 let previous = quote!(any(#(#display_conditions),*));
                 display_conditions.push(condition.clone());
-                shape.expect_values(signature, 0, "display functions")?;
-                let value = lift(&shape.call(signature, data, &[]), signature);
+                let arguments = match shape.values.as_slice() {
+                    [] => vec![],
+                    [_] => vec![quote!(__metadata)],
+                    _ => return Err(syn::Error::new_spanned(
+                        signature,
+                        "display functions accept only an optional `Option<&Metadata>` after the context and host",
+                    )),
+                };
+                let value = lift(&shape.call(signature, data, &arguments), signature);
                 quote! {
                     #[cfg(#previous)]
                     ::core::compile_error!("only one display implementation may be enabled");
