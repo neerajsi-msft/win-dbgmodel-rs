@@ -14,16 +14,11 @@ features = ["unchecked"]
 [dependencies]
 dbgmodel-macros.workspace = true
 dbgmodel-sys.workspace = true
-linkme = { workspace = true, optional = true }
 widestring.workspace = true
 windows.workspace = true
 windows-core.workspace = true
 
-
 [features]
-default = ["linkme"]
-# Distributed registration for standalone model attributes and extension_entry!().
-linkme = ["dep:linkme"]
 # Exposes `dbgmodel::unchecked`: raw DbgModel interop that bypasses the host
 # token's reentrancy checks.
 unchecked = []

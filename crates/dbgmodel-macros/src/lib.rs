@@ -33,6 +33,8 @@ pub fn derive_dbgmodel(item: TokenStream) -> TokenStream {
 /// `Default` or `#[dbgmodel(initialize = MyState::new)]`, a function taking
 /// `&mut Host` and returning `Result<Self, Error>`. Do not also invoke
 /// `extension_entry!`. Modules register in list order and detach in reverse.
+/// If detachment fails, `DebugExtensionCanUnload` retries outstanding removals
+/// on the initialization thread.
 #[proc_macro_derive(Extension, attributes(dbgmodel))]
 pub fn derive_extension(item: TokenStream) -> TokenStream {
     composition::derive(parse_macro_input!(item as syn::DeriveInput))
@@ -64,11 +66,10 @@ pub fn function_alias(_: TokenStream, _: TokenStream) -> TokenStream {
 /// the annotated implementation's members:
 /// `#[dbgmodel::extend("Debugger.Models.Process")]`.
 ///
-/// Mark members with `#[property]` or `#[method]`. In a [`macro@models`]
-/// module, methods on the extension state may take `&self`. Standalone
-/// implementations use associated functions and `dbgmodel::extension_entry!`;
-/// `registered_model()` returns the live `ExtensionModel`. With `manual`,
-/// use `create_dbgmodel_model(host)` and register the result yourself.
+/// Mark members with `#[property]` or `#[method]`. Put the impl in a
+/// [`macro@models`] module for automatic registration; methods on the
+/// extension state may take `&self`. With `manual`, use associated functions
+/// and register the result of `create_dbgmodel_model(host)` yourself.
 ///
 /// Member functions are ordinary Rust functions. Before their value
 /// parameters they may take, in any order, a `&Host` or `&mut Host`
@@ -144,13 +145,13 @@ fn expand_target(target: Target, attributes: TokenStream, item: TokenStream) -> 
 /// Derive [`derive@DbgModel`] on the struct, even when all its properties
 /// are implemented as functions. Use one annotated impl per struct.
 ///
-/// Unless the `manual` option is given, the model is registered when the
-/// extension loads and unregistered when it unloads, and the generated
+/// Put the impl in a [`macro@models`] module to register the model when the
+/// extension loads and unregister it when it unloads. The generated
 /// `registered_model()` returns the live `TypedInstanceModel`, for example to
 /// create instances. Automatic models implement `InstanceModel` and
 /// `BoxObject`: returning `Self` moves it into a new debugger instance.
-/// `register_dbgmodel_instance_model(host)` creates a
-/// separate copy for code that registers models itself. Members take `&self`
+/// For manual registration, specify `manual` and call
+/// `register_dbgmodel_instance_model(host)` yourself. Members take `&self`
 /// (or `&mut self` for setters and mutating methods) and receive the Rust
 /// value stored on the DbgModel instance. After the receiver and before the
 /// value parameters, members may take, in either order, a context parameter
@@ -339,6 +340,7 @@ fn expand_model(
     mut implementation: ItemImpl,
     group: Option<&mut composition::Group>,
 ) -> syn::Result<Tokens> {
+    let group = composition::registration_group(group, options.manual, &implementation)?;
     let target_name = &options.name;
     let self_ty = implementation.self_ty.clone();
     let grouped = group.is_some();
@@ -499,69 +501,7 @@ fn expand_model(
             #create_body
         }
     });
-    let automatic = automatic_registration(
-        &mut implementation,
-        options.manual,
-        quote!(::dbgmodel::ExtensionModel),
-        quote! {{
-            let mut extension = <#self_ty>::create_dbgmodel_model(host)?;
-            let result = extension.register(host);
-            (extension, result)
-        }},
-    )?;
-    Ok(quote!(#implementation #automatic))
-}
-
-/// Adds `registered_model()` and an entry in the extension's model list,
-/// unless the model is registered manually.
-fn automatic_registration(
-    implementation: &mut ItemImpl,
-    manual: bool,
-    registration: Tokens,
-    create: Tokens,
-) -> syn::Result<Tokens> {
-    if manual {
-        return Ok(Tokens::new());
-    }
-    composition::require_concrete(implementation)?;
-    let self_ty = implementation.self_ty.clone();
-    let condition = cfg_condition(&implementation.attrs)?;
-    let slot = quote!(::dbgmodel::__private::RegistrationSlot<#registration>);
-    implementation.items.push(parse_quote! {
-        #[doc(hidden)]
-        fn __dbgmodel_registration() -> &'static ::std::thread::LocalKey<#slot> {
-            ::std::thread_local! {
-                static SLOT: #slot = const { ::dbgmodel::__private::RegistrationSlot::new() };
-            }
-            &SLOT
-        }
-    });
-    implementation.items.push(parse_quote! {
-        /// Returns the registration made when the extension loaded.
-        pub fn registered_model(
-        ) -> ::core::result::Result<::std::rc::Rc<#registration>, ::dbgmodel::Error> {
-            Self::__dbgmodel_registration().with(::dbgmodel::__private::RegistrationSlot::get)
-        }
-    });
-    Ok(quote! {
-        #[cfg(#condition)]
-        const _: () = {
-            #[allow(unsafe_code)]
-            #[::dbgmodel::__private::linkme::distributed_slice(::dbgmodel::__private::MODELS)]
-            #[linkme(crate = ::dbgmodel::__private::linkme)]
-            static ENTRY: ::dbgmodel::__private::ModelEntry = ::dbgmodel::__private::ModelEntry {
-                register: |host| {
-                    let (registration, result) = #create;
-                    <#self_ty>::__dbgmodel_registration().with(|slot| slot.set(registration));
-                    result
-                },
-                unregister: |host| {
-                    <#self_ty>::__dbgmodel_registration()
-                        .with(|slot| slot.clear(|model| model.unregister(host)))
-                },
-            };
-        };
-    })
+    Ok(quote!(#implementation))
 }
 
 fn expand_instance_model(
@@ -588,6 +528,7 @@ fn expand_instance_model(
         }
     }
 
+    let group = composition::registration_group(group, manual, &implementation)?;
     let signatures = signatures(&implementation);
     let mut constructors = Vec::new();
     let mut constructor_conditions = Vec::new();
@@ -883,22 +824,14 @@ fn expand_instance_model(
             ::core::result::Result::Ok(model)
         }
     });
-    let self_ty = implementation.self_ty.clone();
-    if manual {
+    let Some(group) = group else {
         return Ok(quote!(#implementation));
-    }
-    let boxing = instance_boxing(&self_ty, &cfg_condition(&implementation.attrs)?);
-    let automatic = if let Some(group) = group {
-        composition::require_concrete(&implementation)?;
-        group.instance(&implementation)?
-    } else {
-        automatic_registration(
-            &mut implementation,
-            false,
-            quote!(::dbgmodel::TypedInstanceModel<#self_ty>),
-            quote!((<#self_ty>::register_dbgmodel_instance_model(host)?, ::core::result::Result::Ok(()))),
-        )?
     };
+    let boxing = instance_boxing(
+        &implementation.self_ty,
+        &cfg_condition(&implementation.attrs)?,
+    );
+    let automatic = group.instance(&implementation)?;
     Ok(quote!(#implementation #automatic #boxing))
 }
 
@@ -1606,6 +1539,27 @@ fn pascal_case(ident: &Ident) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn standalone_models_require_explicit_manual_registration() {
+        use syn::parse::Parser;
+
+        let parse = |input: syn::parse::ParseStream| TargetOptions::parse(Target::Extend, input);
+        let target = parse.parse_str(r#""Debugger.Models.Process""#).unwrap();
+        let extension = parse_quote! {
+            impl Process {
+                #[dbgmodel::property]
+                fn value() -> u64 { 1 }
+            }
+        };
+        for error in [
+            expand_model(target, extension, None).unwrap_err(),
+            expand_instance_model(Punctuated::new(), parse_quote!(impl Row {}), None).unwrap_err(),
+        ] {
+            let message = error.to_string();
+            assert!(message.contains("#[dbgmodel::models]") && message.contains("manual"));
+        }
+    }
 
     #[test]
     fn an_empty_module_list_is_not_an_unrestricted_signature() {

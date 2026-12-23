@@ -216,10 +216,6 @@ impl Group {
                 |input: syn::parse::ParseStream| TargetOptions::parse(target, input),
                 args,
             )?;
-            if options.manual {
-                return expand_model(options, implementation, None);
-            }
-            require_concrete(&implementation)?;
             expand_model(options, implementation, Some(self))
         }
     }
@@ -248,14 +244,27 @@ impl Group {
     }
 }
 
-pub(super) fn require_concrete(implementation: &ItemImpl) -> syn::Result<()> {
+pub(super) fn registration_group<'a>(
+    group: Option<&'a mut Group>,
+    manual: bool,
+    implementation: &ItemImpl,
+) -> syn::Result<Option<&'a mut Group>> {
+    if manual {
+        return Ok(None);
+    }
+    if group.is_none() {
+        return Err(syn::Error::new_spanned(
+            &implementation.self_ty,
+            "model impls outside a `#[dbgmodel::models]` module require `manual`",
+        ));
+    }
     if !implementation.generics.params.is_empty() {
         return Err(syn::Error::new_spanned(
             &implementation.generics,
             "generic models must use the `manual` option",
         ));
     }
-    Ok(())
+    Ok(group)
 }
 
 pub(super) fn models(mut module: ItemMod) -> syn::Result<Tokens> {

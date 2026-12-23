@@ -42,23 +42,6 @@ pub trait RegisteredModule: Sized {
     fn registrations() -> Result<Rc<Self>, Error>;
 }
 
-/// A model registered automatically when the extension loads.
-///
-/// The model attributes add one of these to [`MODELS`] unless the model is
-/// marked `manual`.
-#[doc(hidden)]
-#[cfg(feature = "linkme")]
-pub struct ModelEntry {
-    pub register: fn(&Host) -> Result<(), Error>,
-    pub unregister: fn(&Host) -> Result<(), Error>,
-}
-
-#[doc(hidden)]
-#[cfg(feature = "linkme")]
-#[allow(unsafe_code)]
-#[linkme::distributed_slice]
-pub static MODELS: [ModelEntry];
-
 /// Holds a model's automatic registration on the extension's thread.
 #[doc(hidden)]
 pub struct RegistrationSlot<R>(RefCell<Option<Rc<R>>>);
@@ -94,19 +77,6 @@ impl<R> Default for RegistrationSlot<R> {
     fn default() -> Self {
         Self::new()
     }
-}
-
-#[cfg(feature = "linkme")]
-pub fn register_models(host: &Host) -> Result<(), Error> {
-    for entry in MODELS {
-        (entry.register)(host)?;
-    }
-    Ok(())
-}
-
-#[cfg(feature = "linkme")]
-pub fn unregister_models(host: &Host) -> Result<(), Error> {
-    cleanup(MODELS.iter().rev().map(|entry| (entry.unregister)(host)))
 }
 
 pub fn cleanup(results: impl IntoIterator<Item = Result<(), Error>>) -> Result<(), Error> {
@@ -237,14 +207,10 @@ pub mod __private {
     }
 
     pub use super::{cleanup, RegisteredModule, RegistrationSlot};
-    #[cfg(feature = "linkme")]
-    pub use super::{register_models, unregister_models, ModelEntry, MODELS};
     pub use crate::macro_support::{
         check_arity, check_arity_range, unbox_argument, unbox_optional_argument, BoxValues,
         DisplayValue, IntoComparison, IntoDisplayBstr,
     };
-    #[cfg(feature = "linkme")]
-    pub use linkme;
     pub use windows::Win32::Foundation::{E_INVALIDARG, S_OK};
 
     /// # Safety
@@ -274,37 +240,35 @@ pub mod __private {
 
 /// Defines the DbgEng extension exports.
 ///
-/// With the default `linkme` feature, `extension_entry!()` registers every
-/// standalone model declared
-/// with `#[dbgmodel::extend]`, `#[dbgmodel::type_model]`,
-/// `#[dbgmodel::type_extension]`, or `#[dbgmodel::instance_model]` when the
-/// extension loads. Models are unregistered, newest first, when
-/// it unloads or if loading fails. Models marked `manual` are left to the
-/// extension.
+/// Use this macro for extensions that manage their own registrations.
+/// For automatic registration, use [`derive@crate::Extension`] with
+/// [`macro@crate::models`] instead. Do not use both in the same DLL.
 ///
-/// For setup that can't be declared that way, add callbacks:
-/// `initialize = f` runs after the declared models are registered and has the
+/// Provide at least one callback. `initialize = f` has the
 /// signature `fn(&mut dbgmodel::Host) -> Result<(), dbgmodel::Error>`;
-/// `uninitialize = g` runs before they are unregistered and has the signature
+/// `uninitialize = g` releases registrations and has the signature
 /// `fn(&mut dbgmodel::Host)`. The uninitialization callback also runs if
 /// initialization fails. The notification callback, `notify = h`, receives
 /// the raw DbgEng notification code and argument.
 /// Teardown must run on the initialization thread. A call from another
 /// thread reports an error and leaves the extension non-unloadable.
-/// If automatic detachment fails, each `DebugExtensionCanUnload` on the
-/// initialization thread retries outstanding removals once, without
-/// repeating the extension's uninitialization callback.
 ///
 /// The macro also exports `DebugExtensionCanUnload`, which keeps the DLL
 /// loaded while provider objects are alive. Objects created by
 /// `dbgmodel-sys` are counted automatically. Custom COM providers must store
 /// a `dbgmodel::ProviderObjectGuard`.
+///
+/// ```compile_fail
+/// dbgmodel::extension_entry!();
+/// ```
 #[macro_export]
 macro_rules! extension_entry {
+    () => {
+        ::core::compile_error!("`extension_entry!` requires an `initialize`, `uninitialize`, or `notify` callback");
+    };
     (@parse [$($initialize:path)?] [$($uninitialize:path)?] [$($notify:path)?]) => {
         $crate::extension_entry!(@exports
             initialize = |host: &mut $crate::Host| -> ::core::result::Result<(), $crate::Error> {
-                $crate::__private::register_models(host)?;
                 $( $initialize(host)?; )?
                 let _ = host;
                 ::core::result::Result::Ok(())
@@ -313,7 +277,7 @@ macro_rules! extension_entry {
                 $( $uninitialize(host); )?
                 let _ = host;
             },
-            detach = $crate::__private::unregister_models
+            detach = |_| ::core::result::Result::Ok(())
             $(, notify = $notify)?
         );
     };

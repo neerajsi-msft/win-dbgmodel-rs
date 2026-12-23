@@ -143,7 +143,7 @@
 //! #[derive(dbgmodel::DbgModel)]
 //! struct Counter(u64);
 //!
-//! #[dbgmodel::instance_model]
+//! #[dbgmodel::instance_model(manual)]
 //! impl Counter {
 //!     #[dbgmodel::method]
 //!     fn bump(&mut self, host: &dbgmodel::Host) -> u64 {
@@ -159,7 +159,7 @@
 //! #[derive(dbgmodel::DbgModel)]
 //! struct Counter(u64);
 //!
-//! #[dbgmodel::instance_model]
+//! #[dbgmodel::instance_model(manual)]
 //! impl Counter {
 //!     #[dbgmodel::method]
 //!     fn bump(&mut self, instance: dbgmodel::ObjectRef<'_>) -> u64 {

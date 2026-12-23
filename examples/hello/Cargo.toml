@@ -9,4 +9,4 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
-dbgmodel = { workspace = true, features = ["linkme"] }
+dbgmodel.workspace = true

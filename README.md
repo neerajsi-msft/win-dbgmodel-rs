@@ -31,7 +31,7 @@ on `Debugger.Models.Process`.
 
 | To learn how to... | Open | Look for |
 | --- | --- | --- |
-| Add a property and export an extension | [hello] | `Hello::hello`, `extension_entry!` |
+| Add a property and export an extension | [hello] | `Hello::hello`, `#[derive(Default, dbgmodel::Extension)]` |
 | Accept arguments and report an error | [hello-ex] | `HelloModel::add` |
 | Walk a process's threads | [hello-ex] | `HelloModel::thread_count` |
 | Share state between a getter and setter | [hello-ex] | `HelloModel::label`, `HelloModel::set_label` |
@@ -130,11 +130,11 @@ method signatures and the first paragraph of each member's doc comments.
 Use `name = "..."` or `help = "..."` to override the defaults, or `help = ""`
 to suppress help.
 
-For a small standalone extension, [hello] uses `extension_entry!()` with the
-default `linkme` feature. For shared state or several models, see `HelloModel`
-in [hello-ex]: `#[derive(dbgmodel::Extension)]` exports the DLL entry points
-and registers the listed `#[dbgmodel::models]` modules in order. Choose one
-registration approach per DLL.
+In [hello], `#[derive(dbgmodel::Extension)]` exports the DLL entry points
+and `#[dbgmodel(models(process))]` selects the `#[dbgmodel::models]` module
+to register. For several modules, list them in registration order as in
+[hello-ex]. If you manage all registrations yourself, use `extension_entry!`
+instead of the derive, as in [hello-raw].
 
 ## Crates and API documentation
 

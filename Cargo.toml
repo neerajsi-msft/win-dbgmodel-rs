@@ -18,10 +18,9 @@ repository = "https://github.com/neerajsi-msft/win-dbgmodel-rs"
 rust-version = "1.82"
 
 [workspace.dependencies]
-dbgmodel = { version = "0.1.0", path = "crates/dbgmodel", default-features = false }
+dbgmodel = { version = "0.1.0", path = "crates/dbgmodel" }
 dbgmodel-macros = { version = "0.1.0", path = "crates/dbgmodel-macros" }
 dbgmodel-sys = { version = "0.1.0", path = "crates/dbgmodel-sys" }
-linkme = "0.3.40"
 windows = { version = "0.62.2", default-features = false, features = [
     "Win32_Foundation",
     "Win32_System_Com",
