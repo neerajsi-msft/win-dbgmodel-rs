@@ -160,4 +160,4 @@ pub use types::{
 pub use windows::Win32::System::Variant::VARENUM as VariantType;
 pub use windows_core;
 
-pub use provider::{ExtensionModel, Getter, Method, Setter, TypedInstanceModel};
+pub use provider::{ExtensionModel, Getter, Member, Method, Setter, TypedInstanceModel};

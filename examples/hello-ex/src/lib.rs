@@ -65,6 +65,8 @@ impl SamplePoint {
         instance.to_display_string(None)
     }
 
+    /// Compares the value to 42 and reports ordering and equality.
+    ///
     /// A bound context already carries its host; no separate `&Host` parameter
     /// is needed to box the comparison operand.
     #[dbgmodel::property]
@@ -77,6 +79,8 @@ impl SamplePoint {
         ))
     }
 
+    /// Returns the value at index zero.
+    ///
     /// Engine operations return host-bound views. Detach the result to return
     /// an owned `Object` from a member.
     #[dbgmodel::property]
@@ -96,6 +100,8 @@ impl SamplePoint {
         Ok(sum)
     }
 
+    /// Doubles the stored value and returns it.
+    ///
     /// No host is available while `&mut self` is borrowed.
     #[dbgmodel::method]
     fn double(&mut self) -> Result<u64, Error> {
@@ -105,7 +111,7 @@ impl SamplePoint {
     }
 
     /// `None` becomes DbgModel's "no value", rather than an error.
-    #[dbgmodel::method]
+    #[dbgmodel::method(help = "Returns the value multiplied by the given factor.")]
     fn scaled(&self, factor: u64) -> Option<u64> {
         self.value.checked_mul(factor)
     }
@@ -165,9 +171,11 @@ impl HelloModel {
         "Hello from Rust DbgModel"
     }
 
+    /// Gets or sets the process label.
+    ///
     /// Both callbacks access the same `ModelCell`. The shared borrow can span
-    /// engine calls; the setter's exclusive borrow prevents engine calls until
-    /// it ends. `try_borrow` reports re-entrant conflicts instead of panicking.
+    /// engine calls; the setter's exclusive borrow prevents calls through its
+    /// host token. `try_borrow` reports re-entrant conflicts instead of panicking.
     #[dbgmodel::property(setter = set_label)]
     fn label(host: &Host) -> Result<String, Error> {
         LABEL.with(|label| Ok(label.try_borrow(host)?.clone()))
@@ -180,6 +188,8 @@ impl HelloModel {
         })
     }
 
+    /// Creates a sample point with value 42.
+    ///
     /// Construct through the model's DbgModel concept.
     /// `create_instance` can instead wrap a Rust value directly.
     #[dbgmodel::property]
@@ -192,6 +202,8 @@ impl HelloModel {
         String::from("Hello from a Rust DbgModel method")
     }
 
+    /// Adds two unsigned integers and reports an error on overflow.
+    ///
     /// A method's `Error` message is returned to the debugger as an error
     /// object: an overflowing `@$curprocess.Add(...)` prints "Add overflowed".
     #[dbgmodel::method]
@@ -200,6 +212,8 @@ impl HelloModel {
             .ok_or_else(|| Error::failed("Add overflowed"))
     }
 
+    /// Counts the threads in this process.
+    ///
     /// `ObjectRef` supplies both the context and its host. Returned views keep
     /// that host binding across chained calls.
     #[dbgmodel::method]

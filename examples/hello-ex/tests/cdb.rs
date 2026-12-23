@@ -115,6 +115,8 @@ fn loads_extension_and_evaluates_model_members() {
         "dx @$curprocess.TypedPoint.IteratedSum",
         "dx @$curprocess.TypedPoint.Double()",
         "dx @$curprocess.TypedPoint.Scaled(3)",
+        "dx -h -v @$curprocess",
+        "dx -h -v @$curprocess.TypedPoint",
         ".unload hello_ex.dll",
         ".echo CHAIN_UNLOADED",
         ".chain",
@@ -152,6 +154,24 @@ fn loads_extension_and_evaluates_model_members() {
         assert!(
             results(&output, expression).any(|actual| actual == expected),
             "expected {expression}: {expected}\n{output}"
+        );
+    }
+    for (method, help) in [
+        (
+            "Add",
+            "[Adds two unsigned integers and reports an error on overflow.]",
+        ),
+        ("Double", "[Doubles the stored value and returns it.]"),
+        (
+            "Scaled",
+            "[Returns the value multiplied by the given factor.]",
+        ),
+    ] {
+        assert!(
+            output.lines().any(|line| {
+                line.split_whitespace().next() == Some(method) && line.trim_end().ends_with(help)
+            }),
+            "expected {method} help: {help}\n{output}"
         );
     }
     assert!(

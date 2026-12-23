@@ -4,6 +4,7 @@ use dbgmodel_sys::{provider as sys_provider, ModelObject, ModelResult};
 use windows::Win32::Foundation::E_NOTIMPL;
 
 use super::registration::Registrations;
+use super::Member;
 use crate::host::Session;
 use crate::{Error, Host, Object, TypeSignature};
 
@@ -97,7 +98,7 @@ pub struct ExtensionModel {
 pub(super) fn add_method_to_model(
     host: &Host<'_>,
     model: &Object,
-    name: &str,
+    member: Member<'_>,
     method: impl Fn(&mut Host<'_>, &Object, &[Object]) -> Result<Object, Error> + 'static,
 ) -> Result<(), Error> {
     let method = sys_provider::method_object(Rc::new(ClosureMethod {
@@ -105,13 +106,13 @@ pub(super) fn add_method_to_model(
         callback: Rc::new(method),
     }));
     let method = host.method_object(&method)?;
-    model.define_key(name, &method, None)
+    member.define(host, model, &method)
 }
 
 pub(super) fn add_property_to_model(
     host: &Host<'_>,
     model: &Object,
-    name: &str,
+    member: Member<'_>,
     getter: impl Fn(&mut Host<'_>, &Object) -> Result<Object, Error> + 'static,
     setter: Option<Rc<Setter>>,
 ) -> Result<(), Error> {
@@ -121,7 +122,7 @@ pub(super) fn add_property_to_model(
         setter,
     }));
     let property = host.property_accessor_object(&accessor)?;
-    model.define_key(name, &property, None)
+    member.define(host, model, &property)
 }
 
 impl ExtensionModel {
@@ -173,28 +174,28 @@ impl ExtensionModel {
     }
 
     /// Adds a read-only property.
-    pub fn add_read_only_property(
+    pub fn add_read_only_property<'a>(
         &mut self,
-        name: &str,
+        member: impl Into<Member<'a>>,
         getter: impl Fn(&mut Host<'_>, &Object) -> Result<Object, Error> + 'static,
     ) -> Result<(), Error> {
-        self.add_property_with_setter(name, getter, None)
+        self.add_property_with_setter(member.into(), getter, None)
     }
 
     /// Adds a read/write property.
-    pub fn add_property(
+    pub fn add_property<'a>(
         &mut self,
-        name: &str,
+        member: impl Into<Member<'a>>,
         getter: impl Fn(&mut Host<'_>, &Object) -> Result<Object, Error> + 'static,
         setter: impl Fn(&mut Host<'_>, &Object, &Object) -> Result<(), Error> + 'static,
     ) -> Result<(), Error> {
-        self.add_property_with_setter(name, getter, Some(Rc::new(setter)))
+        self.add_property_with_setter(member.into(), getter, Some(Rc::new(setter)))
     }
 
     /// Adds a method.
-    pub fn add_method(
+    pub fn add_method<'a>(
         &mut self,
-        name: &str,
+        member: impl Into<Member<'a>>,
         method: impl Fn(&mut Host<'_>, &Object, &[Object]) -> Result<Object, Error> + 'static,
     ) -> Result<(), Error> {
         if self.registrations.is_outstanding() {
@@ -202,12 +203,17 @@ impl ExtensionModel {
                 "Methods cannot be added after the model is registered",
             ));
         }
-        add_method_to_model(&Host::new(&self.session), &self.model, name, method)
+        add_method_to_model(
+            &Host::new(&self.session),
+            &self.model,
+            member.into(),
+            method,
+        )
     }
 
     fn add_property_with_setter(
         &mut self,
-        name: &str,
+        member: Member<'_>,
         getter: impl Fn(&mut Host<'_>, &Object) -> Result<Object, Error> + 'static,
         setter: Option<Rc<Setter>>,
     ) -> Result<(), Error> {
@@ -216,7 +222,13 @@ impl ExtensionModel {
                 "Properties cannot be added after the model is registered",
             ));
         }
-        add_property_to_model(&Host::new(&self.session), &self.model, name, getter, setter)
+        add_property_to_model(
+            &Host::new(&self.session),
+            &self.model,
+            member,
+            getter,
+            setter,
+        )
     }
 
     /// Adds the extension model to its named parent, or registers it for each

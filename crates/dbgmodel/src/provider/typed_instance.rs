@@ -14,6 +14,7 @@ use windows::Win32::Foundation::{
 
 use super::extension_model::{add_method_to_model, add_property_to_model, ParentModelConcept};
 use super::registration::Registration;
+use super::Member;
 use crate::host::Session;
 use crate::{BoxObject, Error, Host, Metadata, ModelCell, Object, UnboxArguments, UnboxObject};
 
@@ -497,16 +498,16 @@ impl<T: 'static> TypedInstanceModel<T> {
     }
 
     /// Adds a read-only property whose callback receives the stored Rust value.
-    pub fn add_read_only_property(
+    pub fn add_read_only_property<'a>(
         &mut self,
-        name: &str,
+        member: impl Into<Member<'a>>,
         getter: impl Fn(&Host<'_>, &Object, &T) -> Result<Object, Error> + 'static,
     ) -> Result<(), Error> {
         let model_id = self.context.model_id;
         add_property_to_model(
             &self.host(),
             &self.context.model,
-            name,
+            member.into(),
             move |host, instance| {
                 let host: &Host<'_> = host;
                 read(host, instance, model_id, |value| {
@@ -522,9 +523,9 @@ impl<T: 'static> TypedInstanceModel<T> {
     ///
     /// The assigned value is unboxed as `V` before the stored value is
     /// borrowed exclusively.
-    pub fn add_property<V: UnboxObject + 'static>(
+    pub fn add_property<'a, V: UnboxObject + 'static>(
         &mut self,
-        name: &str,
+        member: impl Into<Member<'a>>,
         getter: impl Fn(&Host<'_>, &Object, &T) -> Result<Object, Error> + 'static,
         setter: impl Fn(&Object, &mut T, V) -> Result<(), Error> + 'static,
     ) -> Result<(), Error> {
@@ -540,7 +541,7 @@ impl<T: 'static> TypedInstanceModel<T> {
         add_property_to_model(
             &self.host(),
             &self.context.model,
-            name,
+            member.into(),
             move |host, instance| {
                 let host: &Host<'_> = host;
                 read(host, instance, model_id, |value| {
@@ -556,9 +557,9 @@ impl<T: 'static> TypedInstanceModel<T> {
     /// The arguments are unboxed as `A` (a tuple of [`UnboxObject`] values, or
     /// `Vec<Object>` for the raw arguments) before the stored value is
     /// borrowed exclusively, and the result is boxed after the borrow ends.
-    pub fn add_method<A, R>(
+    pub fn add_method<'a, A, R>(
         &mut self,
-        name: &str,
+        member: impl Into<Member<'a>>,
         method: impl Fn(&Object, &mut T, A) -> Result<R, Error> + 'static,
     ) -> Result<(), Error>
     where
@@ -566,13 +567,14 @@ impl<T: 'static> TypedInstanceModel<T> {
         R: BoxObject + 'static,
     {
         let model_id = self.context.model_id;
-        let member = name.to_owned();
+        let member = member.into();
+        let name = member.name.to_owned();
         add_method_to_model(
             &self.host(),
             &self.context.model,
-            name,
+            member,
             move |host, instance, arguments| {
-                let arguments = A::unbox_arguments(arguments, &member)?;
+                let arguments = A::unbox_arguments(arguments, &name)?;
                 let result = write(host, instance, model_id, |data| {
                     method(instance, data, arguments)
                 })?;
@@ -586,16 +588,16 @@ impl<T: 'static> TypedInstanceModel<T> {
     /// Unlike `add_method`, this borrows the value shared, so the callback
     /// may call the engine, and it can run while other shared borrows of the
     /// same instance are active.
-    pub fn add_read_only_method(
+    pub fn add_read_only_method<'a>(
         &mut self,
-        name: &str,
+        member: impl Into<Member<'a>>,
         method: impl Fn(&Host<'_>, &Object, &T, &[Object]) -> Result<Object, Error> + 'static,
     ) -> Result<(), Error> {
         let model_id = self.context.model_id;
         add_method_to_model(
             &self.host(),
             &self.context.model,
-            name,
+            member.into(),
             move |host, instance, arguments| {
                 let host: &Host<'_> = host;
                 read(host, instance, model_id, |value| {

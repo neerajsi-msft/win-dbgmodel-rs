@@ -113,6 +113,16 @@ The same file explains callback parameters, state access, and registration
 where they're used. The closure-based `ExtensionModel` and
 `TypedInstanceModel` APIs are also available for dynamic registration.
 
+### Debugger help
+
+`dx -h -v @$curprocess` lists help for properties and methods, including
+those added by an extension. The macros use the first paragraph of the
+getter's or method's `///` comments, joining wrapped lines with spaces.
+Use `#[dbgmodel::method(help = "Adds two numbers.")]` to override it or
+`help = ""` to omit it. The same options work on `#[dbgmodel::property]`.
+With a closure-based builder, pass `Member::with_help("Add", "Adds two numbers.")`
+instead of the member name.
+
 ### Iterating typed instances
 
 `#[dbgmodel::iterable]` and `TypedInstanceModel::add_iterable` box all values

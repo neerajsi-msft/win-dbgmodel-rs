@@ -24,6 +24,10 @@ fn conditional_provider_members_compile() {
         #[dbgmodel::method]
         fn also_excluded() {}
 
+        /// The current
+        /// value.
+        ///
+        /// This paragraph is for Rust readers only.
         #[dbgmodel::property(setter = set_value)]
         fn value() -> u64 {
             1
@@ -52,7 +56,8 @@ fn conditional_provider_members_compile() {
             Self
         }
 
-        #[dbgmodel::property(setter = set_value)]
+        /// Rust documentation for the getter.
+        #[dbgmodel::property(setter = set_value, help = "The current value.")]
         fn value(&self) -> u64 {
             42
         }
@@ -87,7 +92,8 @@ fn conditional_provider_members_compile() {
         #[dbgmodel::method]
         fn excluded(&self) {}
 
-        #[dbgmodel::property]
+        /// Only for Rust readers.
+        #[dbgmodel::property(help = "")]
         fn included(&self) -> u64 {
             1
         }
@@ -109,6 +115,10 @@ fn conditional_provider_members_compile() {
             let replacement = host.box_value(&7u64).unwrap();
             for (object, expected) in [(extension.model_object(), 1), (&instance, 42)] {
                 let view = object.with(host);
+                let (_, metadata) = view.get_key_object("Value").unwrap();
+                let help = metadata.unwrap().get_key(host, "Help").unwrap();
+                assert_eq!(help.unbox::<String>().unwrap(), "The current value.");
+                assert!(view.get_key_object("Included").unwrap().1.is_none());
                 assert_eq!(
                     view.get_key("Value").unwrap().unbox::<u64>().unwrap(),
                     expected

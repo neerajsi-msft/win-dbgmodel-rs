@@ -38,6 +38,9 @@ use syn::{
 /// overridden with `name = "..."`. Writable properties name their setter:
 /// `#[property(setter = set_label)]`. If `cfg` disables the setter, the
 /// property remains readable.
+/// Methods and properties use the first paragraph of the function's `///`
+/// comments as debugger help. Override it with `help = "..."` or suppress
+/// it with `help = ""`.
 ///
 /// Members may be re-entered by DbgModel calls they make. Keep mutable state
 /// in a `dbgmodel::ModelCell`: with `&mut Host` a member can borrow it
@@ -110,6 +113,8 @@ fn expand_target(target: Target, attributes: TokenStream, item: TokenStream) -> 
 /// Constructors take no receiver and may take a `&Host` or `&mut Host`.
 /// A `#[display]` member can take a final `Option<&Metadata>` to read the
 /// caller's formatting preferences, such as `PreferredRadix`.
+/// Methods and properties support the same doc comments and `help` override
+/// as [`macro@extend`].
 ///
 /// Supported member attributes: `#[property]`, `#[method]`, `#[display]`,
 /// `#[iterable]`, `#[lazy_iterable]`, `#[indexer]`, `#[equatable]`, `#[comparable]`,
@@ -284,6 +289,7 @@ fn expand_model(options: TargetOptions, mut implementation: ItemImpl) -> syn::Re
             ));
         }
         let name = options.exposed_name(signature);
+        let member = options.member(&name);
         let registration = match kind {
             "property" => {
                 shape.expect_values(signature, 0, "property getters")?;
@@ -292,7 +298,7 @@ fn expand_model(options: TargetOptions, mut implementation: ItemImpl) -> syn::Re
                     &signatures,
                     options.setter.as_ref(),
                     quote! {
-                        extension.add_read_only_property(#name, move |__host, __context| #get)?;
+                        extension.add_read_only_property(#member, move |__host, __context| #get)?;
                     },
                     |setter_signature| {
                         let setter_shape = Shape::analyze(setter_signature)?;
@@ -309,7 +315,7 @@ fn expand_model(options: TargetOptions, mut implementation: ItemImpl) -> syn::Re
                         ));
                         Ok(quote! {
                             extension.add_property(
-                                #name,
+                                #member,
                                 move |__host, __context| #get,
                                 move |__host, __context, __value| #set,
                             )?;
@@ -322,7 +328,7 @@ fn expand_model(options: TargetOptions, mut implementation: ItemImpl) -> syn::Re
                 let (arity, arguments) = method_arguments(&shape, &name);
                 let call = box_result(&lift(&shape.call(signature, None, &arguments), signature));
                 quote! {
-                    extension.add_method(#name, move |__host, __context, __arguments| {
+                    extension.add_method(#member, move |__host, __context, __arguments| {
                         #arity
                         #call
                     })?;
@@ -520,6 +526,7 @@ fn expand_instance_model(
             options.reject_setter()?;
         }
         let name = options.exposed_name(signature);
+        let member = options.member(&name);
         let data = Some(quote!(__data));
         let registration = match kind {
             "property" => {
@@ -529,7 +536,7 @@ fn expand_instance_model(
                     &signatures,
                     options.setter.as_ref(),
                     quote! {
-                        model.add_read_only_property(#name, move |__host, __context, __data| #get)?;
+                        model.add_read_only_property(#member, move |__host, __context, __data| #get)?;
                     },
                     |setter_signature| {
                         let setter_shape = Shape::analyze(setter_signature)?;
@@ -543,7 +550,7 @@ fn expand_instance_model(
                         ));
                         Ok(quote! {
                             model.add_property(
-                                #name,
+                                #member,
                                 move |__host, __context, __data| #get,
                                 move |__context, __data, __value: #value_type| #set,
                             )?;
@@ -557,7 +564,7 @@ fn expand_instance_model(
                 let (pattern, ty, arguments) = tuple_arguments(&shape.values);
                 let call = lift(&shape.call(signature, data, &arguments), signature);
                 quote! {
-                    model.add_method(#name, move |__context, __data, __arguments: #ty| {
+                    model.add_method(#member, move |__context, __data, __arguments: #ty| {
                         let #pattern = __arguments;
                         #call
                     })?;
@@ -567,7 +574,7 @@ fn expand_instance_model(
                 let (arity, arguments) = method_arguments(&shape, &name);
                 let call = box_result(&lift(&shape.call(signature, data, &arguments), signature));
                 quote! {
-                    model.add_read_only_method(#name, move |__host, __context, __data, __arguments| {
+                    model.add_read_only_method(#member, move |__host, __context, __data, __arguments| {
                         #arity
                         #call
                     })?;
@@ -780,6 +787,7 @@ fn expand_instance_model(
 struct MemberOptions {
     name: Option<LitStr>,
     setter: Option<Ident>,
+    help: Option<LitStr>,
 }
 
 impl MemberOptions {
@@ -793,8 +801,14 @@ impl MemberOptions {
                 options.name = Some(meta.value()?.parse()?);
             } else if meta.path.is_ident("setter") {
                 options.setter = Some(meta.value()?.parse()?);
+            } else if meta.path.is_ident("help") {
+                if options.help.is_some() {
+                    return Err(meta.error("duplicate `help` option"));
+                }
+                options.help = Some(meta.value()?.parse()?);
             } else {
-                return Err(meta.error("expected `name = \"...\"` or `setter = function`"));
+                return Err(meta
+                    .error("expected `name = \"...\"`, `help = \"...\"`, or `setter = function`"));
             }
             Ok(())
         })?;
@@ -805,6 +819,15 @@ impl MemberOptions {
         self.name
             .clone()
             .unwrap_or_else(|| LitStr::new(&pascal_case(&signature.ident), signature.ident.span()))
+    }
+
+    fn member(&self, name: &LitStr) -> Tokens {
+        match &self.help {
+            Some(help) if !help.value().trim().is_empty() => {
+                quote!(::dbgmodel::Member::with_help(#name, #help))
+            }
+            _ => quote!(#name),
+        }
     }
 
     fn reject_setter(&self) -> syn::Result<()> {
@@ -1195,7 +1218,37 @@ fn take_member_attribute(
         }
     }
     function.attrs = retained;
-    Ok(found.expect("member function has a member attribute"))
+    let (kind, mut options, attribute) = found.expect("member function has a member attribute");
+    if matches!(kind, "method" | "property") {
+        options.help = options.help.or_else(|| doc_summary(&function.attrs));
+    } else if let Some(help) = options.help {
+        return Err(syn::Error::new_spanned(
+            help,
+            "`help` is only supported on methods and properties",
+        ));
+    }
+    Ok((kind, options, attribute))
+}
+
+fn doc_summary(attributes: &[Attribute]) -> Option<LitStr> {
+    let mut lines = Vec::new();
+    'docs: for attr in attributes.iter().filter(|attr| attr.path().is_ident("doc")) {
+        if !matches!(attr.meta, Meta::NameValue(_)) {
+            continue;
+        }
+        let Ok(text) = string_value(&attr.meta) else {
+            // An unexpanded doc expression could contain a paragraph break.
+            break;
+        };
+        for line in text.value().split('\n').map(str::trim) {
+            if !line.is_empty() {
+                lines.push(line.to_owned());
+            } else if !lines.is_empty() {
+                break 'docs;
+            }
+        }
+    }
+    (!lines.is_empty()).then(|| LitStr::new(&lines.join(" "), Span::call_site()))
 }
 
 fn member_attribute_name(attribute: &Attribute) -> Option<&'static str> {
