@@ -2,18 +2,20 @@
 //! process, and `SamplePoint` exposes Rust-owned instance data.
 //!
 //! Start with `HelloModel::hello`, then `label` for shared mutable state.
+//! Compare `typed_point` and `shared_point` for fresh and shared instance data.
 //! `thread_count` walks one collection; `StackFrames::frames` lazily walks two.
 
 #![cfg(windows)]
 
 use std::cmp::Ordering;
 
-use dbgmodel::{Error, Host, MetadataExt, MetadataRef, ModelCell, Object, ObjectRef};
+use dbgmodel::{Error, Host, MetadataExt, MetadataRef, ModelCell, Object, ObjectRef, Shared};
 
 #[derive(dbgmodel::Extension)]
 #[dbgmodel(models(points, process, type_registration_examples), initialize = HelloModel::new)]
 struct HelloModel {
     label: ModelCell<String>,
+    point: Shared<points::SamplePoint>,
     _loaded_module: Option<dbgmodel::ExtensionModel>,
 }
 
@@ -231,6 +233,15 @@ mod process {
             SamplePoint::new(42)
         }
 
+        /// Returns the same backing point on every read.
+        ///
+        /// After `dx @$curprocess.SharedPoint.Double()`, read
+        /// `dx @$curprocess.SharedPoint.Value` to see the change.
+        #[dbgmodel::property]
+        fn shared_point(&self) -> &Shared<SamplePoint> {
+            &self.point
+        }
+
         #[dbgmodel::method]
         fn greet() -> String {
             String::from("Hello from a Rust DbgModel method")
@@ -301,6 +312,7 @@ impl HelloModel {
     fn new(host: &mut Host) -> Result<Self, Error> {
         Ok(Self {
             label: ModelCell::new("initial label".into()),
+            point: Shared::new(points::SamplePoint::new(42)),
             _loaded_module: register_loaded_modules(host)?,
         })
     }

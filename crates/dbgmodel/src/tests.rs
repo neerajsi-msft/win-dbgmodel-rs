@@ -7,7 +7,7 @@ use windows::Win32::Foundation::{E_ABORT, E_FAIL, E_ILLEGAL_METHOD_CALL, E_INVAL
 
 use crate::{
     coroutine, w, BoxObject, Cursor, Error, Host, Intrinsic, Metadata, MetadataExt, Object,
-    ObjectKind, PreferredFormat, ResultExt, TypedInstanceModel, BSTR,
+    ObjectKind, PreferredFormat, ResultExt, Shared, TypedInstanceModel, BSTR,
 };
 
 fn with_host<R>(test: impl FnOnce(&mut Host) -> R) -> R {
@@ -355,6 +355,52 @@ fn property_failures_keep_diagnostics_even_for_optional_lookups() {
         let interrupted = view.get_key("Interrupted").err().unwrap();
         assert!(interrupted.is_aborted());
         assert!(interrupted.error_object().is_none());
+    });
+}
+
+#[test]
+fn shared_instances_observe_mutations_and_reject_conflicting_borrows() {
+    struct Counter(u64);
+
+    with_host(|host| {
+        let mut model = TypedInstanceModel::<Counter>::new(host).unwrap();
+        model
+            .add_property(
+                "Count",
+                |host, _, counter| host.box_value(counter.0),
+                |_, counter, count| {
+                    counter.0 = count;
+                    Ok(())
+                },
+            )
+            .unwrap();
+        let counter = Shared::new(Counter(1));
+        let first = model.create_shared_instance(host, counter.clone()).unwrap();
+        let data = model.instance_data(&first).unwrap();
+        let second = model
+            .create_shared_instance(host, data.clone().into())
+            .unwrap();
+        let replacement = host.box_value(2u64).unwrap();
+        first
+            .with(host)
+            .define_key("Local", &replacement, None)
+            .unwrap();
+        assert!(second
+            .with(host)
+            .try_get_key_value("Local")
+            .unwrap()
+            .is_none());
+
+        let guard = data.try_borrow(host).unwrap();
+        let set = || second.with(host).set_key_value("Count", &replacement);
+        assert_eq!(set().unwrap_err().hresult(), E_ILLEGAL_METHOD_CALL);
+        drop(guard);
+        set().unwrap();
+        drop(second);
+        assert_eq!(counter.try_borrow(host).unwrap().0, 2);
+        counter.try_borrow_mut(host).unwrap().0 = 3;
+        let count = first.with(host).get_key("Count").unwrap();
+        assert_eq!(count.unbox::<u64>().unwrap(), 3);
     });
 }
 

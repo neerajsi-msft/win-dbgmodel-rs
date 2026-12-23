@@ -123,6 +123,8 @@ fn loads_extension_and_evaluates_model_members() {
         "dx @$curprocess.TypedPoint.IteratedSum",
         "dx @$curprocess.TypedPoint.Double()",
         "dx @$curprocess.TypedPoint.Scaled(3)",
+        "dx @$curprocess.SharedPoint.Double()",
+        "dx @$curprocess.SharedPoint.Value",
         "dx -h -v @$curprocess",
         "dx -h -v @$curprocess.TypedPoint",
         ".unload hello_ex.dll",
@@ -161,6 +163,8 @@ fn loads_extension_and_evaluates_model_members() {
         ("@$curprocess.TypedPoint.IteratedSum", "0x7e"),
         ("@$curprocess.TypedPoint.Double()", "0x54"),
         ("@$curprocess.TypedPoint.Scaled(3)", "0x7e"),
+        ("@$curprocess.SharedPoint.Double()", "0x54"),
+        ("@$curprocess.SharedPoint.Value", "0x54"),
     ] {
         assert!(
             results(&output, expression).any(|actual| actual == expected),

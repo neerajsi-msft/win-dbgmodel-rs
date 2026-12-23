@@ -238,6 +238,6 @@ pub use windows_core;
 pub use windows_core::BSTR;
 
 pub use provider::{
-    ExtensionModel, FunctionAlias, Getter, InstanceModel, Member, Method, Setter,
+    ExtensionModel, FunctionAlias, Getter, InstanceModel, Member, Method, Setter, Shared,
     TypedInstanceModel,
 };

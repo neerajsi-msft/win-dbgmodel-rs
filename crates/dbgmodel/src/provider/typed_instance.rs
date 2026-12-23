@@ -15,7 +15,7 @@ use windows_core::BSTR;
 
 use super::extension_model::{add_method_to_model, add_property_to_model, ParentModelConcept};
 use super::registration::Registration;
-use super::Member;
+use super::{Member, Shared};
 use crate::host::Session;
 use crate::{
     BoxObject, Cursor, Error, Host, Metadata, ModelCell, Object, UnboxArguments, UnboxObject,
@@ -386,11 +386,11 @@ fn write<T: 'static, R>(
 fn typed_instance_object<T: 'static>(
     host: &Host,
     context: &TypedInstanceContext,
-    value: T,
+    value: Shared<T>,
 ) -> Result<Object, Error> {
     let storage = DataModelContext::new(Rc::new(InstanceData {
         model_id: context.model_id,
-        value: Rc::new(ModelCell::new(value)),
+        value: value.0,
     }));
     let instance = host.create_instance_of(&context.model, None)?;
     instance
@@ -479,6 +479,12 @@ impl<T: 'static> TypedInstanceModel<T> {
 
     /// Creates an object carrying `value` and inheriting this model's members.
     pub fn create_instance(&self, host: &Host, value: T) -> Result<Object, Error> {
+        self.create_shared_instance(host, Shared::new(value))
+    }
+
+    /// Creates a new debugger object backed by the same [`ModelCell`] as
+    /// every other instance created from this [`Shared`] handle.
+    pub fn create_shared_instance(&self, host: &Host, value: Shared<T>) -> Result<Object, Error> {
         typed_instance_object(host, &self.context, value)
     }
 
@@ -879,7 +885,7 @@ impl<T: 'static> TypedInstanceModel<T> {
                 .upgrade()
                 .ok_or_else(|| Error::new(E_FAIL, "typed instance model has been dropped"))?;
             let value = constructor(host, arguments)?;
-            typed_instance_object(host, &context, value)
+            typed_instance_object(host, &context, Shared::new(value))
         });
         let concept =
             sys_provider::constructable_concept_object(Rc::new(TypedInstanceConstructor {
