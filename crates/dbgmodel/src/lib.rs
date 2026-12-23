@@ -7,9 +7,9 @@
 //! [`derive@Extension`] and [`extension_entry!`]) and a fresh one on entry to every provider callback;
 //! user code cannot create, clone or store one.
 //!
-//! The rule is: **every high-level operation that can run extension-provided
-//! code needs the host**. Which operations those are follows from DbgModel
-//! API semantics, not from the objects involved at run time.
+//! By default, operations that can run extension-provided code require an
+//! explicit host borrow. [`ObjectRef::into_session`] opts into a runtime
+//! callback check instead, for traversals that span multiple callbacks.
 //!
 //! # Extension state
 //!
@@ -91,6 +91,8 @@
 //! [`Object::cursor`] opens a [`ModelCursor`] that can be stored between
 //! callbacks. Use [`Cursor::map_with_host`] for lazy projections or
 //! [`ModelCursor::with_host`] for ordinary iteration within one callback.
+//! For nested loops that yield across callbacks, use [`coroutine`] with
+//! [`SessionObject`].
 //! Inspecting an existing symbol, type or module needs no host.
 //!
 //! # Strings
@@ -116,8 +118,8 @@
 //! the same thread. Where a call lands depends on the models registered at
 //! run time. An exclusive [`ModelCell`] borrow prevents calls through the
 //! host token it borrowed. It does not prevent engine calls through a
-//! different token, including those made by registration destructors, or
-//! through raw interop. Runtime borrow checks are still needed.
+//! different token, including those made by [`SessionObject`] or registration
+//! destructors, or through raw interop. Runtime borrow checks are still needed.
 //!
 //! - Keep mutable extension state in a [`ModelCell`]. A shared borrow
 //!   borrows the host shared and may span engine calls; an exclusive borrow
@@ -185,6 +187,7 @@
 mod boxing;
 mod cell;
 mod context;
+mod coroutine;
 mod error;
 mod extension;
 mod host;
@@ -204,6 +207,7 @@ pub mod unchecked;
 pub use boxing::{BoxObject, UnboxArguments, UnboxObject};
 pub use cell::ModelCell;
 pub use context::HostContext;
+pub use coroutine::{coroutine, Yielder};
 pub use dbgmodel_macros::{
     comparable, constructor, deconstructor, display, equatable, extend, function_alias, indexer,
     instance_model, iterable, lazy_iterable, method, models, property, type_extension, type_model,
@@ -219,7 +223,7 @@ pub use metadata::{Metadata, MetadataExt, MetadataRef};
 pub use name::Name;
 pub use object::{
     Cursor, IteratedObject, Key, KeyEnumerator, ModelCursor, ModelIterator, Object, ObjectRef,
-    RawEnumerator, RawValue,
+    RawEnumerator, RawValue, SessionObject,
 };
 pub use symbols::{
     BaseClass, Constant, Field, Module, Symbol, SymbolChildren, Type, TypeSignature,

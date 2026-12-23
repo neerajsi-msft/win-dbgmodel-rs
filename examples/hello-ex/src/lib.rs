@@ -2,7 +2,7 @@
 //! process, and `SamplePoint` exposes Rust-owned instance data.
 //!
 //! Start with `HelloModel::hello`, then `label` for shared mutable state.
-//! `thread_count` shows how to iterate a debugger collection.
+//! `thread_count` walks one collection; `StackFrames::frames` lazily walks two.
 
 #![cfg(windows)]
 
@@ -179,7 +179,27 @@ mod points {
 #[dbgmodel::models]
 mod process {
     use super::*;
+    use dbgmodel::{coroutine, Cursor, SessionObject};
     use points::SamplePoint;
+
+    #[derive(dbgmodel::DbgModel)]
+    struct StackFrames(SessionObject);
+
+    #[dbgmodel::instance_model]
+    impl StackFrames {
+        #[dbgmodel::lazy_iterable]
+        fn frames(&self) -> impl Cursor<Item = SessionObject> + use<> {
+            let threads = self.0.clone();
+            coroutine(move |mut co| async move {
+                for thread in threads.iter()? {
+                    for frame in thread?.get_key("Stack")?.get_key("Frames")?.iter()? {
+                        co.yield_value(frame?).await;
+                    }
+                }
+                Ok(())
+            })
+        }
+    }
 
     #[dbgmodel::extend("Debugger.Models.Process")]
     impl HelloModel {
@@ -236,6 +256,12 @@ mod process {
             threads
                 .iter()?
                 .try_fold(0, |count, item| item.map(|_| count + 1))
+        }
+
+        /// Enumerates stack frames across all threads in this process.
+        #[dbgmodel::property]
+        fn stack_frames(context: ObjectRef<'_>) -> Result<StackFrames, Error> {
+            Ok(StackFrames(context.get_key("Threads")?.into_session()))
         }
     }
 }

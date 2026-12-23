@@ -111,6 +111,8 @@ fn loads_extension_and_evaluates_model_members() {
         "dx @$curprocess.Add(2, 3)",
         "dx @$curprocess.Add(0xffffffffffffffffULL, 1)",
         "dx @$curprocess.ThreadCount()",
+        "dx @$curprocess.StackFrames.Count()",
+        "dx @$curprocess.Threads.SelectMany(t => t.Stack.Frames).Count()",
         "dx -r0 @$curprocess.TypedPoint,x",
         "dx -r0 @$curprocess.TypedPoint,d",
         "dx -r0 @$curprocess.TypedPoint,o",
@@ -200,6 +202,21 @@ fn loads_extension_and_evaluates_model_members() {
                 .and_then(|n| u64::from_str_radix(n, 16).ok())
                 .is_some_and(|n| n > 0)
         }),
+        "{output}"
+    );
+
+    let frames = results(&output, "@$curprocess.StackFrames.Count()").next();
+    assert!(
+        frames.is_some_and(|value| value.starts_with("0x") && value != "0x0"),
+        "{output}"
+    );
+    assert_eq!(
+        frames,
+        results(
+            &output,
+            "@$curprocess.Threads.SelectMany(t => t.Stack.Frames).Count()"
+        )
+        .next(),
         "{output}"
     );
 

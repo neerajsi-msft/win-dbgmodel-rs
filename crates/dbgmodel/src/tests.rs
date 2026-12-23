@@ -6,13 +6,48 @@ use dbgmodel_sys::E_NOT_SET;
 use windows::Win32::Foundation::{E_ABORT, E_FAIL, E_ILLEGAL_METHOD_CALL, E_INVALIDARG};
 
 use crate::{
-    w, BoxObject, Cursor, Error, Host, Intrinsic, Metadata, MetadataExt, Object, ObjectKind,
-    PreferredFormat, ResultExt, TypedInstanceModel, BSTR,
+    coroutine, w, BoxObject, Cursor, Error, Host, Intrinsic, Metadata, MetadataExt, Object,
+    ObjectKind, PreferredFormat, ResultExt, TypedInstanceModel, BSTR,
 };
 
-fn with_host(test: impl FnOnce(&mut Host)) {
+fn with_host<R>(test: impl FnOnce(&mut Host) -> R) -> R {
     let (manager, debug_host) = dbgmodel_sys::manager::acquire_data_model().unwrap();
-    Host::with_interfaces(manager, debug_host, test);
+    Host::with_interfaces(manager, debug_host, test)
+}
+
+#[test]
+fn session_access_tracks_the_innermost_callback() {
+    let (object, mut values) = with_host(|host| {
+        let mut model = TypedInstanceModel::<u64>::new(host).unwrap();
+        model
+            .add_read_only_property("Id", |host, _, id| host.box_value(*id))
+            .unwrap();
+        model.add_lazy_iterable(|_, _, id| Ok(0..*id)).unwrap();
+        let instance = model.create_instance(host, 42).unwrap();
+        let data = model.instance_data(&instance).unwrap();
+        let object = instance.with(host).into_session();
+        let mut values = object.iter().unwrap();
+        let error = || object.get_key("Id").err().unwrap().hresult();
+        with_host(|_| assert_eq!(error(), E_ILLEGAL_METHOD_CALL));
+        assert_eq!(object.get_key("Id").unwrap().unbox::<u64>().unwrap(), 42);
+        let mut guard = data.try_borrow_mut(host).unwrap();
+        assert_eq!(error(), E_ILLEGAL_METHOD_CALL);
+        *guard = 7;
+        drop(guard);
+        assert_eq!(object.get_key("Id").unwrap().unbox::<u64>().unwrap(), 7);
+        assert_eq!(values.next().unwrap().unwrap().unbox::<u64>().unwrap(), 0);
+        (object, values)
+    });
+
+    assert_eq!(
+        object.get_key("Id").err().unwrap().hresult(),
+        E_ILLEGAL_METHOD_CALL
+    );
+    assert_eq!(
+        values.next().unwrap().err().unwrap().hresult(),
+        E_ILLEGAL_METHOD_CALL
+    );
+    assert!(values.next().is_none());
 }
 
 #[test]
@@ -438,6 +473,129 @@ fn cursor_resumes_after_a_borrowed_iterator_and_keeps_source_errors() {
         let error = cursor.with_host(host).next().unwrap().err().unwrap();
         assert_eq!(error.error_object().unwrap().unbox::<u64>().unwrap(), 99);
         assert!(cursor.advance(host).unwrap().is_none());
+    });
+}
+
+#[test]
+fn coroutine_resumes_nested_iterators_across_callbacks_and_resets() {
+    let iterator = with_host(|host| {
+        let mut groups = TypedInstanceModel::<Vec<Object>>::new(host).unwrap();
+        groups
+            .add_iterable(|_, _, items| Ok(items.clone()))
+            .unwrap();
+        let rows = [vec![1u64, 2], vec![], vec![3]]
+            .into_iter()
+            .map(|row| {
+                let items = row
+                    .into_iter()
+                    .map(|n| host.box_value(n).unwrap())
+                    .collect();
+                groups.create_instance(host, items).unwrap()
+            })
+            .collect();
+        let source = groups.create_instance(host, rows).unwrap();
+        let mut flat = TypedInstanceModel::<Object>::new(host).unwrap();
+        flat.add_lazy_iterable(|host, _, source| {
+            let groups = source.with(host).into_session();
+            Ok(coroutine(move |mut co| async move {
+                for group in groups.iter()? {
+                    for value in group?.iter()? {
+                        co.yield_value(value?).await;
+                    }
+                }
+                Ok(())
+            }))
+        })
+        .unwrap();
+        raw_iterator(&flat.create_instance(host, source).unwrap())
+    });
+
+    let next = || {
+        iterator
+            .get_next(0)
+            .unwrap()
+            .map(|item| item.value.intrinsic_as::<u64>().unwrap())
+    };
+    assert_eq!(next(), Some(1));
+    iterator.reset().unwrap();
+    assert_eq!(
+        [next(), next(), next(), next()],
+        [Some(1), Some(2), Some(3), None]
+    );
+    assert_eq!(next(), None);
+}
+
+#[test]
+fn repolling_a_yield_cannot_run_past_the_current_item() {
+    use std::future::{poll_fn, Future};
+    use std::task::Poll;
+
+    with_host(|host| {
+        let mut cursor = coroutine(|mut co| async move {
+            let mut first = std::pin::pin!(co.yield_value(1u64));
+            poll_fn(|cx| match first.as_mut().poll(cx) {
+                Poll::Pending => first.as_mut().poll(cx),
+                ready => ready,
+            })
+            .await;
+            Ok(())
+        });
+        assert_eq!(cursor.advance(host).unwrap(), Some(1));
+        assert_eq!(cursor.advance(host).unwrap(), None);
+    });
+}
+
+#[test]
+fn coroutine_reports_errors_once_and_rejects_unrelated_suspension() {
+    with_host(|host| {
+        let mut cursor = coroutine(|mut co| async move {
+            co.yield_value(1u64).await;
+            Err(Error::new(E_INVALIDARG, "invalid frame"))
+        });
+        assert_eq!(cursor.advance(host).unwrap(), Some(1));
+        assert_eq!(cursor.advance(host).unwrap_err().hresult(), E_INVALIDARG);
+        assert_eq!(cursor.advance(host).unwrap(), None);
+
+        let mut invalid = coroutine(|mut co| async move {
+            std::future::pending::<()>().await;
+            co.yield_value(1u64).await;
+            Ok(())
+        });
+        assert_eq!(
+            invalid.advance(host).unwrap_err().hresult(),
+            E_ILLEGAL_METHOD_CALL
+        );
+        assert_eq!(invalid.advance(host).unwrap(), None);
+    });
+}
+
+#[test]
+fn interrupt_drops_a_suspended_coroutine_without_resuming_it() {
+    with_host(|host| {
+        interrupt_on_poll(host, 2);
+        let state = Rc::new(Cell::new(0));
+        let counter = Rc::clone(&state);
+        let mut model = TypedInstanceModel::<()>::new(host).unwrap();
+        model
+            .add_lazy_iterable(move |_, _, _| {
+                let counter = Rc::clone(&counter);
+                Ok(coroutine(move |mut co| async move {
+                    counter.set(1);
+                    co.yield_value(1u64).await;
+                    counter.set(2);
+                    Ok(())
+                }))
+            })
+            .unwrap();
+        let iterator = raw_iterator(&model.create_instance(host, ()).unwrap());
+        let initial = Rc::strong_count(&state);
+        assert_eq!(state.get(), 0);
+        assert!(iterator.get_next(0).unwrap().is_some());
+        assert_eq!(state.get(), 1);
+        assert_eq!(iterator.get_next(0).unwrap_err().code(), E_ABORT);
+        assert_eq!(state.get(), 1);
+        assert_eq!(Rc::strong_count(&state), initial - 1);
+        assert!(iterator.get_next(0).unwrap().is_none());
     });
 }
 

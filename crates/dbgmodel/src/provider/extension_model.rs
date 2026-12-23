@@ -39,7 +39,7 @@ struct ClosurePropertyAccessor {
 
 impl sys_provider::PropertyAccessor for ClosurePropertyAccessor {
     fn get_value(&self, context: &ModelObject) -> ModelResult<ModelObject> {
-        let mut host = Host::new(&self.session);
+        let mut host = self.session.enter();
         (self.getter)(&mut host, Object::from_sys_ref(context))
             .map(Object::into_sys)
             .map_err(|error| error.into_provider_error(&host))
@@ -50,7 +50,7 @@ impl sys_provider::PropertyAccessor for ClosurePropertyAccessor {
             .setter
             .as_ref()
             .ok_or_else(|| windows_core::Error::from_hresult(E_NOTIMPL))?;
-        let mut host = Host::new(&self.session);
+        let mut host = self.session.enter();
         setter(
             &mut host,
             Object::from_sys_ref(context),
@@ -78,7 +78,7 @@ fn invoke(
     arguments: &[ModelObject],
     callback: impl FnOnce(&mut Host, &[Object]) -> Result<Object, Error>,
 ) -> ModelResult<ModelObject> {
-    let mut host = Host::new(session);
+    let mut host = session.enter();
     callback(&mut host, Object::from_sys_slice(arguments))
         .map(Object::into_sys)
         .map_err(|error| error.into_provider_error(&host))

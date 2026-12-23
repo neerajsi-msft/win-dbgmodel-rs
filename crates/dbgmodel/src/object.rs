@@ -16,20 +16,23 @@ use crate::{
 };
 
 mod iter;
+mod session;
 pub use iter::{
     Cursor, IteratedObject, Key, KeyEnumerator, ModelCursor, ModelIterator, RawEnumerator, RawValue,
 };
+pub use session::SessionObject;
 
 /// An owned, storable DbgModel object handle.
 ///
 /// Reading an object's own state (its kind, intrinsic value, location, type,
 /// native fields, ...) cannot run extension-provided code and needs no [`Host`].
 ///
-/// Operations that may run extension code need a host, either explicitly
+/// Operations that may run extension code normally need a host, either explicitly
 /// ([`Object::cursor`]) or via the short-lived [`ObjectRef`] view returned
 /// by [`Object::with`]. An `ObjectRef` borrows the host, so holding one
 /// rules out exclusive borrows of
-/// [`ModelCell`](crate::ModelCell) state for as long as it is alive.
+/// [`ModelCell`](crate::ModelCell) state for as long as it is alive. For
+/// traversal across callbacks, see [`ObjectRef::into_session`].
 ///
 /// An `Object` alone cannot run extension code; bind it to a host first:
 ///

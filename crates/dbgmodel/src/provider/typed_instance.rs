@@ -94,12 +94,9 @@ struct LazyModelIterator<I> {
 
 impl sys_provider::ConstructableConcept for TypedInstanceConstructor {
     fn create_instance(&self, arguments: &[ModelObject]) -> windows_core::Result<ModelObject> {
-        (self.constructor)(
-            &mut Host::new(&self.session),
-            Object::from_sys_slice(arguments),
-        )
-        .map(Object::into_sys)
-        .map_err(|error| error.as_windows_error())
+        (self.constructor)(&mut self.session.enter(), Object::from_sys_slice(arguments))
+            .map(Object::into_sys)
+            .map_err(|error| error.as_windows_error())
     }
 }
 
@@ -112,7 +109,7 @@ impl sys_provider::DeconstructableConcept for TypedInstanceDeconstructor {
         &self,
         context: &ModelObject,
     ) -> windows_core::Result<Vec<ModelObject>> {
-        (self.deconstructor)(&mut Host::new(&self.session), Object::from_sys_ref(context))
+        (self.deconstructor)(&mut self.session.enter(), Object::from_sys_ref(context))
             .map(|values| values.into_iter().map(Object::into_sys).collect())
             .map_err(|error| error.as_windows_error())
     }
@@ -127,7 +124,7 @@ impl sys_provider::IterableConcept for TypedIterableConcept {
         &self,
         context: &ModelObject,
     ) -> windows_core::Result<sys_concepts::ModelIterator> {
-        (self.generator)(&Host::new(&self.session), Object::from_sys_ref(context))
+        (self.generator)(&self.session.enter(), Object::from_sys_ref(context))
             .map_err(|error| error.as_windows_error())
     }
 }
@@ -149,8 +146,8 @@ where
 {
     fn reset(&self) -> windows_core::Result<()> {
         let mut cursor = self.cursor()?;
-        let fresh =
-            (self.restart)(&Host::new(&self.session)).map_err(|error| error.as_windows_error())?;
+        let host = self.session.enter();
+        let fresh = (self.restart)(&host).map_err(|error| error.as_windows_error())?;
         *cursor = Some(fresh);
         Ok(())
     }
@@ -163,7 +160,7 @@ where
         let Some(source) = cursor.as_mut() else {
             return Ok(None);
         };
-        let host = Host::new(&self.session);
+        let host = self.session.enter();
         let Some(item) = host
             .check_interrupt()
             .and_then(|()| source.advance(&host))
@@ -232,7 +229,7 @@ impl sys_provider::IndexableConcept for TypedIndexableConcept {
     ) -> ModelResult<(ModelObject, Option<KeyStore>)> {
         let indexers = self.check_dimensions(indexers)?;
         (self.getter)(
-            &mut Host::new(&self.session),
+            &mut self.session.enter(),
             Object::from_sys_ref(context),
             indexers,
         )
@@ -252,7 +249,7 @@ impl sys_provider::IndexableConcept for TypedIndexableConcept {
             .ok_or_else(|| windows_core::Error::from_hresult(E_NOTIMPL))?;
         let indexers = self.check_dimensions(indexers)?;
         setter(
-            &mut Host::new(&self.session),
+            &mut self.session.enter(),
             Object::from_sys_ref(context),
             indexers,
             Object::from_sys_ref(value),
@@ -268,7 +265,7 @@ impl sys_provider::StringDisplayableConcept for TypedStringDisplayableConcept {
         metadata: Option<&KeyStore>,
     ) -> windows_core::Result<BSTR> {
         (self.display_string)(
-            &mut Host::new(&self.session),
+            &mut self.session.enter(),
             Object::from_sys_ref(context),
             metadata.map(Metadata::from_sys_ref),
         )
@@ -283,7 +280,7 @@ impl sys_provider::EquatableConcept for TypedEquatableConcept {
         other: &ModelObject,
     ) -> windows_core::Result<bool> {
         (self.are_equal)(
-            &mut Host::new(&self.session),
+            &mut self.session.enter(),
             Object::from_sys_ref(context),
             Object::from_sys_ref(other),
         )
@@ -298,7 +295,7 @@ impl sys_provider::ComparableConcept for TypedComparableConcept {
         other: &ModelObject,
     ) -> windows_core::Result<i32> {
         (self.compare)(
-            &mut Host::new(&self.session),
+            &mut self.session.enter(),
             Object::from_sys_ref(context),
             Object::from_sys_ref(other),
         )
@@ -656,6 +653,8 @@ impl<T: 'static> TypedInstanceModel<T> {
     /// [`Cursor`] must own its state: it cannot borrow the data or host.
     /// Return an ordinary iterator of `V` or `Result<V, Error>`, or use
     /// [`Cursor::map_with_host`] to access the engine on each `GetNext`.
+    /// For nested traversals, [`coroutine`](crate::coroutine) can suspend
+    /// inside a loop and resume on the next request.
     /// The provider checks for a user interrupt before each active step.
     /// Interruption, exhaustion, traversal errors and boxing errors end the
     /// traversal until reset. Item errors with `E_BOUNDS` are reported as

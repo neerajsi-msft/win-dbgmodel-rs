@@ -1,3 +1,5 @@
+use std::cell::RefCell;
+use std::ops::{Deref, DerefMut};
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -5,6 +7,7 @@ use dbgmodel_sys::concepts::{DataModelConcept, ModelMethod, PropertyAccessor};
 use dbgmodel_sys::host::{DebugHost, DebugHostStatus};
 use dbgmodel_sys::manager::{self as sys_manager, DataModelManager};
 use dbgmodel_sys::{Intrinsic as SysIntrinsic, ModelErrorKind};
+use windows::Win32::Foundation::E_ILLEGAL_METHOD_CALL;
 
 use crate::context::HostContext;
 use crate::name::wide;
@@ -22,7 +25,37 @@ pub(crate) struct Session {
     debug_host: DebugHost,
     status: windows_core::Result<DebugHostStatus>,
     #[cfg(test)]
-    interrupt_poll: Option<Box<dyn Fn() -> bool>>,
+    interrupt_poll: std::cell::OnceCell<Box<dyn Fn() -> bool>>,
+}
+
+thread_local! {
+    static ACTIVE_SESSION: RefCell<Option<Rc<Session>>> = const { RefCell::new(None) };
+}
+
+// Keep the scope on the entry stack, separate from the token lent to user code.
+struct CallbackHost {
+    host: Host,
+    previous: Option<Rc<Session>>,
+}
+
+impl Deref for CallbackHost {
+    type Target = Host;
+
+    fn deref(&self) -> &Host {
+        &self.host
+    }
+}
+
+impl DerefMut for CallbackHost {
+    fn deref_mut(&mut self) -> &mut Host {
+        &mut self.host
+    }
+}
+
+impl Drop for CallbackHost {
+    fn drop(&mut self) {
+        ACTIVE_SESSION.replace(self.previous.take());
+    }
 }
 
 impl Session {
@@ -32,8 +65,32 @@ impl Session {
             status: debug_host.status(),
             debug_host,
             #[cfg(test)]
-            interrupt_poll: None,
+            interrupt_poll: std::cell::OnceCell::new(),
         })
+    }
+
+    /// Enter a framework callback, shadowing any re-entered session.
+    pub(crate) fn enter(self: &Rc<Self>) -> impl DerefMut<Target = Host> {
+        CallbackHost {
+            host: Host::new(self),
+            previous: ACTIVE_SESSION.replace(Some(Rc::clone(self))),
+        }
+    }
+
+    pub(crate) fn active_host(self: &Rc<Self>) -> Result<Host, Error> {
+        let active = ACTIVE_SESSION.try_with(|current| {
+            current
+                .borrow()
+                .as_ref()
+                .is_some_and(|s| Rc::ptr_eq(s, self))
+        });
+        if !matches!(active, Ok(true)) {
+            return Err(Error::new(
+                E_ILLEGAL_METHOD_CALL,
+                "no active callback for this debugger session",
+            ));
+        }
+        Ok(Host::new(self))
     }
 
     /// Acquires DbgModel interfaces from the current DbgEng process.
@@ -46,13 +103,14 @@ impl Session {
 
 /// A token proving that the caller may call into the DbgModel engine.
 ///
-/// Every high-level operation that can run extension-provided code (reading
+/// By default, high-level operations that can run extension-provided code (reading
 /// or writing keys, calls, iteration, indexing, display strings,
-/// comparisons, ...) needs the host, either directly or through an
+/// comparisons, ...) need the host, either directly or through an
 /// [`ObjectRef`](crate::ObjectRef) created with
 /// [`Object::with`](crate::Object::with). Any such call may re-enter this
 /// extension, so the borrow checker prevents engine calls through this token
-/// while it is exclusively borrowed: see [`ModelCell`].
+/// while it is exclusively borrowed: see [`ModelCell`]. The opt-in
+/// [`SessionObject`](crate::SessionObject) checks access at run time instead.
 ///
 /// Each token owns a share of the session, but callbacks only borrow the
 /// token. A `Host` is neither `Clone` nor `Copy` and cannot be constructed
@@ -68,7 +126,7 @@ pub struct Host {
 }
 
 impl Host {
-    /// Mints a token for `session`. Only the crate's entry points call this.
+    /// Internal registration and cleanup do not establish a callback scope.
     pub(crate) fn new(session: &Rc<Session>) -> Self {
         Self {
             session: Rc::clone(session),
@@ -89,9 +147,7 @@ impl Host {
         debug_host: DebugHost,
         f: impl FnOnce(&mut Host) -> R,
     ) -> R {
-        f(&mut Host {
-            session: Session::new(manager, debug_host),
-        })
+        f(&mut Session::new(manager, debug_host).enter())
     }
 
     /// Returns the raw data model manager.
@@ -159,7 +215,7 @@ impl Host {
     /// a cancelled operation can return [`Error::aborted`].
     pub fn poll_user_interrupt(&self) -> Result<bool, Error> {
         #[cfg(test)]
-        if let Some(poll) = &self.session.interrupt_poll {
+        if let Some(poll) = self.session.interrupt_poll.get() {
             return Ok(poll());
         }
         self.session
@@ -182,7 +238,7 @@ impl Host {
 
     #[cfg(test)]
     pub(crate) fn set_interrupt_poll(&mut self, poll: impl Fn() -> bool + 'static) {
-        Rc::get_mut(&mut self.session).unwrap().interrupt_poll = Some(Box::new(poll));
+        assert!(self.session.interrupt_poll.set(Box::new(poll)).is_ok());
     }
 
     /// Finds a module in the current debugger context.

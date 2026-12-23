@@ -155,7 +155,7 @@ fn teardown<T>(
 fn detach_models(expected: u8, uninitialize: impl FnOnce(&mut Host)) -> Result<(), Error> {
     EXTENSION_SESSION.with(|slot| {
         teardown(&EXTENSION_STATE, slot, expected, |loaded| {
-            let mut host = Host::new(&loaded.session);
+            let mut host = loaded.session.enter();
             uninitialize(&mut host);
             (loaded.detach)(&host)
         })
@@ -184,7 +184,7 @@ pub(crate) fn initialize_extension(
         }
     };
 
-    let result = initialize(&mut Host::new(&session));
+    let result = initialize(&mut session.enter());
     EXTENSION_SESSION.with(|slot| slot.set(Some(Loaded { session, detach })));
     match result {
         Ok(()) => {
