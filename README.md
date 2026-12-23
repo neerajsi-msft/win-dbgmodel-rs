@@ -235,8 +235,8 @@ struct Counters(u64);
 #[dbgmodel::instance_model]
 impl Counters {
     #[dbgmodel::lazy_iterable]
-    fn values(&self) -> impl Iterator<Item = Result<u64, dbgmodel::Error>> + use<> {
-        (0..self.0).map(Ok)
+    fn values(&self) -> impl Iterator<Item = u64> + use<> {
+        0..self.0
     }
 }
 ```
@@ -246,10 +246,39 @@ instance data. The iterator keeps the instance alive but must own its state:
 copy or clone what you need rather than borrowing `self` or the host.
 `use<>` keeps Rust 2024's `impl Iterator` from capturing the lifetime of `&self`.
 
-Each `GetNext` advances once and boxes only the requested value. Yield `Err` to
-report a traversal failure; use `None` for exhaustion. COM reserves `E_BOUNDS`
+Each `GetNext` advances once and boxes only the requested value. If traversal
+can fail, yield `Result<T, dbgmodel::Error>` instead of `T`. `Err` reports a
+failure; `None` ends the iterator. COM reserves `E_BOUNDS`
 for exhaustion, so an item returning that error is reported as `E_FAIL`.
 After either a failure or exhaustion, reset to start again.
+
+### Walking a debugger collection lazily
+
+`Object::cursor(host)` opens an iterator without borrowing the host for its
+whole lifetime. A `#[lazy_iterable]` member can return a `Cursor` that reads
+one source object per request, using the host from that `GetNext` callback:
+
+```rust
+use dbgmodel::{Cursor, Error, Host, Object};
+
+struct ThreadIds(Object);
+
+#[dbgmodel::instance_model]
+impl ThreadIds {
+    #[dbgmodel::lazy_iterable]
+    fn ids(&self, host: &Host) -> Result<impl Cursor<Item = u64> + use<>, Error> {
+        Ok(self.0.cursor(host)?.map_with_host(|host, thread| {
+            thread.with(host).get_key("Id")?.unbox::<u64>()
+        }))
+    }
+}
+```
+
+For a single callback, `cursor.with_host(host)` yields `Result<ObjectRef<'_>,
+Error>` through a standard Rust iterator. Drop the iterator to resume the
+cursor later. Use `cursor.advance(host)?` for an owned `Option<Object>`.
+The cursor reads values only; use `ObjectRef::iter_with_indices` when you
+also need indices and metadata.
 
 ## Unchecked interop
 

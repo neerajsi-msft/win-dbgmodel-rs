@@ -121,8 +121,8 @@ fn conditional_provider_members_compile() {
         }
 
         #[dbgmodel::lazy_iterable]
-        fn values(&self) -> impl Iterator<Item = Result<u64, dbgmodel::Error>> + use<> {
-            (0..self.value()).map(Ok)
+        fn values(&self) -> impl Iterator<Item = u64> + use<> {
+            0..self.value()
         }
 
         #[cfg_attr(all(), cfg(any()))]

@@ -59,6 +59,7 @@ fn host_services_in_live_and_dump_sessions() {
             "~",
             ".echo WALK_THREADS",
             "dx @$cursession.PrintThreadIds()",
+            "dx @$cursession.ThreadIds.SequenceEqual(@$curprocess.Threads.Select(t => t.Id))",
             "dx @$rust_host_probe(1)",
             "!rust_host_probe 1, 2",
             "dx @$held = @$rust_host_probe",
@@ -115,6 +116,10 @@ fn host_services_in_live_and_dump_sessions() {
     for (expression, expected) in [
         ("@$cursession.TargetKind", "Live"),
         ("@$cursession.DumpPath()", "none"),
+        (
+            "@$cursession.ThreadIds.SequenceEqual(@$curprocess.Threads.Select(t => t.Id))",
+            "true",
+        ),
         ("@$rust_host_probe(1)", "0x1"),
         ("@$rust_host_probe(1, 2)", "0x2"),
         ("@$held(1, 2, 3)", "0x3"),

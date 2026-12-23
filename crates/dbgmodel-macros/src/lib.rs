@@ -162,8 +162,9 @@ fn expand_target(target: Target, attributes: TokenStream, item: TokenStream) -> 
 /// Only one iteration member may be enabled.
 /// An `#[iterable]` member eagerly materializes and boxes all its items
 /// when iteration starts. Use `#[lazy_iterable]` instead to return an owned
-/// `Iterator<Item = Result<V, dbgmodel::Error>>` where `V: BoxObject`.
-/// In Rust 2024, use `impl Iterator<...> + use<>` to avoid capturing `&self`.
+/// iterator yielding `V` or `Result<V, dbgmodel::Error>` where `V: BoxObject`.
+/// Return a `dbgmodel::Cursor<Item = V>` to receive a host on each step.
+/// In Rust 2024, use `+ use<>` on the opaque return type to avoid capturing `&self`.
 /// The member runs once per iterator creation or reset; each `GetNext`
 /// advances the iterator and boxes just one item.
 /// A property or indexer whose setter is disabled by `cfg` is read-only.

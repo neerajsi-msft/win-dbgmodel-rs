@@ -16,18 +16,19 @@ use crate::{
 };
 
 mod iter;
-pub use iter::{IteratedObject, Key, KeyEnumerator, ModelIterator, RawEnumerator, RawValue};
+pub use iter::{
+    Cursor, IteratedObject, Key, KeyEnumerator, ModelCursor, ModelIterator, RawEnumerator, RawValue,
+};
 
 /// An owned, storable DbgModel object handle.
 ///
-/// `Object` only offers operations that read the object's own state (its
-/// kind, intrinsic value, location, type, native fields, ...). None of them
-/// can run extension-provided code, so they need no [`Host`].
+/// Reading an object's own state (its kind, intrinsic value, location, type,
+/// native fields, ...) cannot run extension-provided code and needs no [`Host`].
 ///
-/// Everything that may run extension code — key access, calls, indexing,
-/// iteration, display strings, comparisons, ... — lives on the short-lived
-/// [`ObjectRef`] view returned by [`Object::with`]. Because an `ObjectRef`
-/// borrows the host, holding one rules out exclusive borrows of
+/// Operations that may run extension code need a host, either explicitly
+/// ([`Object::cursor`]) or via the short-lived [`ObjectRef`] view returned
+/// by [`Object::with`]. An `ObjectRef` borrows the host, so holding one
+/// rules out exclusive borrows of
 /// [`ModelCell`](crate::ModelCell) state for as long as it is alive.
 ///
 /// An `Object` alone cannot run extension code; bind it to a host first:
@@ -78,6 +79,24 @@ impl Object {
             host,
             object: Cow::Borrowed(self),
         }
+    }
+
+    /// Opens a value cursor that can outlive this callback. Each step needs
+    /// a host, but neither the host nor this object is borrowed by the cursor.
+    /// For indices or metadata use [`ObjectRef::iter_with_indices`] instead.
+    pub fn cursor(&self, host: &Host) -> Result<ModelCursor, Error> {
+        self.create_cursor(host, &self.concept::<IterableConcept>()?)
+    }
+
+    fn create_cursor(
+        &self,
+        _host: &Host,
+        iterable: &IterableConcept,
+    ) -> Result<ModelCursor, Error> {
+        iterable
+            .iterator(self.as_sys())
+            .map(ModelCursor::new)
+            .map_err(|error| Error::from_windows("IIterableConcept::GetIterator failed", error))
     }
 
     /// Stores `value` and `metadata` under `key` directly, without running
@@ -617,8 +636,11 @@ impl<'h> ObjectRef<'h> {
 
     /// Iterates the object.
     pub fn iter(&self) -> Result<ModelIterator<'h>, Error> {
-        let iterable = self.concept::<IterableConcept>()?;
-        self.create_iterator(&iterable, 0)
+        Ok(ModelIterator::new(
+            self.host,
+            self.object.cursor(self.host)?,
+            0,
+        ))
     }
 
     /// Iterates the object, also returning each element's indices.
@@ -634,18 +656,8 @@ impl<'h> ObjectRef<'h> {
                     )
                 })?;
         let dimensionality = usize::try_from(dimensionality).map_err(|_| Error::default())?;
-        self.create_iterator(&iterable, dimensionality)
-    }
-
-    fn create_iterator(
-        &self,
-        iterable: &IterableConcept,
-        dimensionality: usize,
-    ) -> Result<ModelIterator<'h>, Error> {
-        let iterator = iterable
-            .iterator(self.sys())
-            .map_err(|error| Error::from_windows("IIterableConcept::GetIterator failed", error))?;
-        Ok(ModelIterator::new(self.host, iterator, dimensionality))
+        let cursor = self.object.create_cursor(self.host, &iterable)?;
+        Ok(ModelIterator::new(self.host, cursor, dimensionality))
     }
 
     /// Constructs an instance using this object's DbgModel constructable concept.

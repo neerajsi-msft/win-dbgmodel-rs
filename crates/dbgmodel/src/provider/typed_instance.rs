@@ -17,7 +17,9 @@ use super::extension_model::{add_method_to_model, add_property_to_model, ParentM
 use super::registration::Registration;
 use super::Member;
 use crate::host::Session;
-use crate::{BoxObject, Error, Host, Metadata, ModelCell, Object, UnboxArguments, UnboxObject};
+use crate::{
+    BoxObject, Cursor, Error, Host, Metadata, ModelCell, Object, UnboxArguments, UnboxObject,
+};
 
 type InstanceConstructor = dyn Fn(&mut Host, &[Object]) -> Result<Object, Error> + 'static;
 type IterableGenerator = dyn Fn(&Host, &Object) -> Result<sys_concepts::ModelIterator, Error>;
@@ -131,7 +133,7 @@ impl sys_provider::IterableConcept for TypedIterableConcept {
 }
 
 impl<I> LazyModelIterator<I> {
-    // Keep this guard across boxing and restart: either can re-enter the
+    // Keep this guard across traversal, boxing and restart: each can re-enter the
     // same COM iterator, which must not advance or replace an in-flight cursor.
     fn cursor(&self) -> windows_core::Result<RefMut<'_, Option<I>>> {
         self.cursor
@@ -142,7 +144,7 @@ impl<I> LazyModelIterator<I> {
 
 impl<I, V> sys_provider::ModelIterator for LazyModelIterator<I>
 where
-    I: Iterator<Item = Result<V, Error>> + 'static,
+    I: Cursor<Item = V> + 'static,
     V: BoxObject,
 {
     fn reset(&self) -> windows_core::Result<()> {
@@ -158,11 +160,14 @@ where
             return Err(E_INVALIDARG.into());
         }
         let mut cursor = self.cursor()?;
-        let Some(item) = cursor.as_mut().and_then(Iterator::next) else {
+        let host = Host::new(&self.session);
+        let Some(item) = cursor
+            .as_mut()
+            .and_then(|source| source.advance(&host).transpose())
+        else {
             *cursor = None;
             return Ok(None);
         };
-        let host = Host::new(&self.session);
         let value = item
             .and_then(|item| item.box_object(&host))
             .map_err(|error| {
@@ -632,14 +637,16 @@ impl<T: 'static> TypedInstanceModel<T> {
     ///
     /// `GetIterator` and `Reset` each call `factory` with the current instance
     /// data. The iterator keeps the instance alive for reset, but the returned
-    /// Rust iterator must own its state: it cannot borrow the data or host.
+    /// [`Cursor`] must own its state: it cannot borrow the data or host.
+    /// Return an ordinary iterator of `V` or `Result<V, Error>`, or use
+    /// [`Cursor::map_with_host`] to access the engine on each `GetNext`.
     /// Exhaustion, traversal errors and boxing errors end the traversal until
     /// reset. Item errors with `E_BOUNDS` are reported as `E_FAIL` because
     /// DbgModel reserves `E_BOUNDS` for exhaustion.
     ///
     /// ```
     /// # fn register(model: &mut dbgmodel::TypedInstanceModel<u64>) -> Result<(), dbgmodel::Error> {
-    /// model.add_lazy_iterable(|_, _, count| Ok((0..*count).map(Ok)))?;
+    /// model.add_lazy_iterable(|_, _, count| Ok(0..*count))?;
     /// # Ok(()) }
     /// ```
     pub fn add_lazy_iterable<I, V>(
@@ -647,7 +654,7 @@ impl<T: 'static> TypedInstanceModel<T> {
         factory: impl Fn(&Host, &Object, &T) -> Result<I, Error> + 'static,
     ) -> Result<(), Error>
     where
-        I: Iterator<Item = Result<V, Error>> + 'static,
+        I: Cursor<Item = V> + 'static,
         V: BoxObject,
     {
         let model_id = self.context.model_id;

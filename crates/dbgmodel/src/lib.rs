@@ -21,8 +21,8 @@
 //!
 //! # `Object` and `ObjectRef`
 //!
-//! [`Object`] is an owned, storable handle. It only offers operations that
-//! read the object's own state and cannot run extension code: kind,
+//! [`Object`] is an owned, storable handle. Without a host it only offers
+//! operations that cannot run extension code: kind,
 //! intrinsic value and unboxing, location, target type, context, parent
 //! model list and raw (native) value access.
 //!
@@ -52,6 +52,9 @@
 //! arguments, and navigates the debugger namespace
 //! (`host.current_process()`, `host.evaluate_expression(..)`, ...), which
 //! returns `ObjectRef`s. [`Metadata`] key reads take the host explicitly.
+//! [`Object::cursor`] opens a [`ModelCursor`] that can be stored between
+//! callbacks. Use [`Cursor::map_with_host`] for lazy projections or
+//! [`ModelCursor::with_host`] for ordinary iteration within one callback.
 //! Inspecting an existing symbol, type or module needs no host.
 //!
 //! # Strings
@@ -177,7 +180,8 @@ pub use intrinsic::Intrinsic;
 pub use metadata::Metadata;
 pub use name::Name;
 pub use object::{
-    IteratedObject, Key, KeyEnumerator, ModelIterator, Object, ObjectRef, RawEnumerator, RawValue,
+    Cursor, IteratedObject, Key, KeyEnumerator, ModelCursor, ModelIterator, Object, ObjectRef,
+    RawEnumerator, RawValue,
 };
 pub use symbols::{
     BaseClass, Constant, Field, Module, Symbol, SymbolChildren, Type, TypeSignature,

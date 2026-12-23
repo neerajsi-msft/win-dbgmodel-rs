@@ -11,7 +11,21 @@ struct Probe {
 #[dbgmodel::models]
 mod session {
     use super::Probe;
-    use dbgmodel::{Error, Host, HostContext, Object, ObjectRef};
+    use dbgmodel::{Cursor, Error, Host, HostContext, Object, ObjectRef};
+
+    struct ThreadIds(Object);
+
+    #[dbgmodel::instance_model]
+    impl ThreadIds {
+        #[dbgmodel::lazy_iterable]
+        fn ids(&self, host: &Host) -> Result<impl Cursor<Item = Object> + use<>, Error> {
+            Ok(self
+                .0
+                .cursor(host)?
+                .map_with_host(|host, thread| Ok(thread.with(host).get_key("Id")?.detach())))
+        }
+    }
+
     #[dbgmodel::extend("Debugger.Models.Session")]
     impl Probe {
         #[dbgmodel::property]
@@ -60,6 +74,13 @@ mod session {
                 count += 1;
             }
             Ok(count)
+        }
+
+        #[dbgmodel::property]
+        fn thread_ids(host: &Host) -> Result<ThreadIds, Error> {
+            Ok(ThreadIds(
+                host.current_process()?.get_key("Threads")?.detach(),
+            ))
         }
 
         #[dbgmodel::method]

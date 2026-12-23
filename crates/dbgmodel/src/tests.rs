@@ -6,7 +6,8 @@ use dbgmodel_sys::E_NOT_SET;
 use windows::Win32::Foundation::{E_FAIL, E_ILLEGAL_METHOD_CALL, E_INVALIDARG};
 
 use crate::{
-    w, BoxObject, Error, Host, Intrinsic, Metadata, Object, ObjectKind, TypedInstanceModel, BSTR,
+    w, BoxObject, Cursor, Error, Host, Intrinsic, Metadata, Object, ObjectKind, TypedInstanceModel,
+    BSTR,
 };
 
 fn with_host(test: impl FnOnce(&mut Host)) {
@@ -304,6 +305,90 @@ fn walking_objects_reads_nested_properties_one_at_a_time() {
 }
 
 #[test]
+fn cursor_resumes_after_a_borrowed_iterator_and_keeps_source_errors() {
+    with_host(|host| {
+        let mut source = TypedInstanceModel::<()>::new(host).unwrap();
+        source
+            .add_lazy_iterable(|host, _, _| {
+                let error = Error::failed("read failed").with_error_object(host.box_value(99u64)?);
+                Ok([Ok(11u64), Ok(22), Err(error)].into_iter())
+            })
+            .unwrap();
+        let instance = source.create_instance(host, ()).unwrap();
+        let mut cursor = instance.cursor(host).unwrap();
+        let first = cursor.with_host(host).next().unwrap().unwrap();
+        let second = cursor.advance(host).unwrap().unwrap();
+        assert_eq!(first.unbox::<u64>().unwrap(), 11);
+        assert_eq!(second.unbox::<u64>().unwrap(), 22);
+        let error = cursor.with_host(host).next().unwrap().err().unwrap();
+        assert_eq!(error.error_object().unwrap().unbox::<u64>().unwrap(), 99);
+        assert!(cursor.advance(host).unwrap().is_none());
+    });
+}
+
+#[test]
+fn lazy_projection_pulls_one_object_per_step_and_restarts_on_reset() {
+    with_host(|host| {
+        let reads = Rc::new(Cell::new(0));
+        let counter = Rc::clone(&reads);
+        let mut rows = TypedInstanceModel::<()>::new(host).unwrap();
+        rows.add_lazy_iterable(move |_, _, _| {
+            let counter = Rc::clone(&counter);
+            Ok((1..=3u64).map_with_host(move |host, id| {
+                counter.set(counter.get() + 1);
+                let row = host.synthetic_object()?;
+                row.with(host)
+                    .define_key("Id", &host.box_value(id)?, None)?;
+                Ok(row)
+            }))
+        })
+        .unwrap();
+        let source = rows.create_instance(host, ()).unwrap();
+        let mut projection = TypedInstanceModel::<Object>::new(host).unwrap();
+        projection
+            .add_lazy_iterable(|host, _, source| {
+                Ok(source.cursor(host)?.map_with_host(|host, row| {
+                    let id = row.with(host).get_key("Id")?.unbox::<u64>()?;
+                    if id == 2 {
+                        return Err(Error::new(E_INVALIDARG, "invalid row"));
+                    }
+                    Ok(id)
+                }))
+            })
+            .unwrap();
+        let instance = projection.create_instance(host, source).unwrap();
+        let iterator = raw_iterator(&instance);
+        let next = || iterator.get_next(0);
+        assert_eq!(reads.get(), 0);
+        assert_eq!(
+            next()
+                .unwrap()
+                .unwrap()
+                .value
+                .intrinsic_as::<u64>()
+                .unwrap(),
+            1
+        );
+        assert_eq!(reads.get(), 1);
+        assert_eq!(next().unwrap_err().code(), E_INVALIDARG);
+        assert!(next().unwrap().is_none());
+        assert_eq!(reads.get(), 2);
+        iterator.reset().unwrap();
+        assert_eq!(reads.get(), 2);
+        assert_eq!(
+            next()
+                .unwrap()
+                .unwrap()
+                .value
+                .intrinsic_as::<u64>()
+                .unwrap(),
+            1
+        );
+        assert_eq!(reads.get(), 3);
+    });
+}
+
+#[test]
 fn enumerating_keys_reads_fields_on_object_values() {
     with_host(|host| {
         let parent = host.synthetic_object().unwrap();
@@ -435,6 +520,38 @@ fn lazy_iteration_does_not_mistake_a_bounds_error_for_exhaustion() {
 }
 
 #[test]
+fn lazy_projection_rejects_reentrant_advancement() {
+    with_host(|host| {
+        let slot = Rc::new(Cell::new(None::<ModelIterator>));
+        let target = Rc::clone(&slot);
+        let mut model = TypedInstanceModel::<()>::new(host).unwrap();
+        model
+            .add_lazy_iterable(move |_, _, _| {
+                let target = Rc::clone(&target);
+                Ok((1..=2u64).map_with_host(move |_, value| {
+                    if let Some(iterator) = target.take() {
+                        iterator.get_next(0).map_err(|error| {
+                            Error::from_model("nested advancement failed", error)
+                        })?;
+                    }
+                    Ok(value)
+                }))
+            })
+            .unwrap();
+        let instance = model.create_instance(host, ()).unwrap();
+        let iterator = raw_iterator(&instance);
+        slot.set(Some(iterator.clone()));
+        assert_eq!(
+            iterator.get_next(0).unwrap_err().code(),
+            E_ILLEGAL_METHOD_CALL
+        );
+        assert!(iterator.get_next(0).unwrap().is_none());
+        iterator.reset().unwrap();
+        assert!(iterator.get_next(0).unwrap().is_some());
+    });
+}
+
+#[test]
 fn lazy_boxing_rejects_reentrant_reset_and_can_restart_after_failure() {
     struct Reenter(Rc<Cell<Option<ModelIterator>>>);
     impl BoxObject for Reenter {
@@ -451,7 +568,7 @@ fn lazy_boxing_rejects_reentrant_reset_and_can_restart_after_failure() {
         let mut model = TypedInstanceModel::<()>::new(host).unwrap();
         let target = Rc::clone(&slot);
         model
-            .add_lazy_iterable(move |_, _, _| Ok(std::iter::once(Ok(Reenter(Rc::clone(&target))))))
+            .add_lazy_iterable(move |_, _, _| Ok(std::iter::once(Reenter(Rc::clone(&target)))))
             .unwrap();
         let instance = model.create_instance(host, ()).unwrap();
         let iterator = raw_iterator(&instance);
