@@ -375,7 +375,8 @@ impl<'h> ObjectRef<'h> {
             .map_err(|error| Error::from_model("IModelObject::GetKeyValue failed", error))
     }
 
-    /// Reads a key's value; `None` if DbgModel reports it as missing or unset.
+    /// Reads a key's value; `None` for a missing or unset key without a
+    /// diagnostic. A getter that supplies an error object still returns `Err`.
     pub fn try_get_key_value<'a>(&self, key: impl Into<Name<'a>>) -> Result<Option<Self>, Error> {
         let key = wide(key)?;
         match self.sys().key_value(&key) {
@@ -423,6 +424,7 @@ impl<'h> ObjectRef<'h> {
     }
 
     /// Assigns an existing key's value, running its property setter if present.
+    /// To replace the key itself or attach metadata, use [`Self::define_key`].
     pub fn set_key_value<'a>(&self, key: impl Into<Name<'a>>, value: &Object) -> Result<(), Error> {
         let key = wide(key)?;
         self.sys()
@@ -431,6 +433,7 @@ impl<'h> ObjectRef<'h> {
     }
 
     /// Defines, replaces, or shadows a key without calling a property setter.
+    /// To assign a value through an existing setter, use [`Self::set_key_value`].
     pub fn define_key<'a>(
         &self,
         key: impl Into<Name<'a>>,

@@ -7,6 +7,8 @@ use crate::Error;
 
 /// A name passed to DbgModel. Use `&str` or `&String` for UTF-8, or
 /// [`w!`](crate::w) and `&U16CStr` to borrow a pre-encoded name directly.
+/// For a `String` behind a borrow guard, pass `guard.as_str()`.
+/// UTF-8 names may have a trailing NUL but not an interior NUL.
 #[derive(Clone, Copy)]
 pub enum Name<'a> {
     /// A Rust string.
