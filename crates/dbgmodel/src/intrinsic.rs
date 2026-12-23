@@ -64,13 +64,13 @@ impl Intrinsic {
 }
 
 impl BoxObject for Intrinsic {
-    fn box_object(self, host: &Host<'_>) -> Result<Object, Error> {
+    fn box_object(self, host: &Host) -> Result<Object, Error> {
         (&self).box_object(host)
     }
 }
 
 impl BoxObject for &Intrinsic {
-    fn box_object(self, host: &Host<'_>) -> Result<Object, Error> {
+    fn box_object(self, host: &Host) -> Result<Object, Error> {
         host.intrinsic(match self {
             Intrinsic::Empty => return host.no_value(),
             Intrinsic::Bool(value) => SysIntrinsic::Bool(*value),

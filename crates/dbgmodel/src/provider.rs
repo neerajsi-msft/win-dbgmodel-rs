@@ -14,7 +14,7 @@ pub trait InstanceModel: Sized + 'static {
     fn registered_model() -> Result<Rc<TypedInstanceModel<Self>>, Error>;
 }
 
-impl Host<'_> {
+impl Host {
     /// Moves a Rust value into an instance of its registered model.
     pub fn create_instance<T: InstanceModel>(&self, value: T) -> Result<Object, Error> {
         T::registered_model()?.create_instance(self, value)
@@ -47,7 +47,7 @@ impl<'a> Member<'a> {
         }
     }
 
-    fn define(self, host: &Host<'_>, model: &Object, value: &Object) -> Result<(), Error> {
+    fn define(self, host: &Host, model: &Object, value: &Object) -> Result<(), Error> {
         let metadata = match self.help {
             Some(help) => {
                 let store = Metadata::new(host, None)?;

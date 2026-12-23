@@ -9,11 +9,11 @@ use crate::host::Session;
 use crate::{Error, Host, Object, TypeSignature};
 
 /// An [`ExtensionModel`] property getter: `(host, context)`.
-pub type Getter = dyn Fn(&mut Host<'_>, &Object) -> Result<Object, Error> + 'static;
+pub type Getter = dyn Fn(&mut Host, &Object) -> Result<Object, Error> + 'static;
 /// An [`ExtensionModel`] property setter: `(host, context, value)`.
-pub type Setter = dyn Fn(&mut Host<'_>, &Object, &Object) -> Result<(), Error> + 'static;
+pub type Setter = dyn Fn(&mut Host, &Object, &Object) -> Result<(), Error> + 'static;
 /// An [`ExtensionModel`] method: `(host, context, arguments)`.
-pub type Method = dyn Fn(&mut Host<'_>, &Object, &[Object]) -> Result<Object, Error> + 'static;
+pub type Method = dyn Fn(&mut Host, &Object, &[Object]) -> Result<Object, Error> + 'static;
 
 enum ModelTarget {
     Named(Object),
@@ -76,7 +76,7 @@ impl sys_provider::ModelMethod for ClosureMethod {
 fn invoke(
     session: &Rc<Session>,
     arguments: &[ModelObject],
-    callback: impl FnOnce(&mut Host<'_>, &[Object]) -> Result<Object, Error>,
+    callback: impl FnOnce(&mut Host, &[Object]) -> Result<Object, Error>,
 ) -> ModelResult<ModelObject> {
     let mut host = Host::new(session);
     callback(&mut host, Object::from_sys_slice(arguments))
@@ -84,13 +84,13 @@ fn invoke(
         .map_err(|error| error.into_method_error(&host))
 }
 
-impl Host<'_> {
+impl Host {
     /// Registers a standalone callback as both `@$name(...)` and `!name`.
     /// Keep the returned guard alive for as long as the alias should exist.
     pub fn register_function_alias(
         &self,
         name: &str,
-        function: impl Fn(&mut Host<'_>, &[Object]) -> Result<Object, Error> + 'static,
+        function: impl Fn(&mut Host, &[Object]) -> Result<Object, Error> + 'static,
     ) -> Result<FunctionAlias, Error> {
         let function = self.function_object(function)?;
         let alias = FunctionAlias {
@@ -107,7 +107,7 @@ impl Host<'_> {
     /// An alias has no instance; the callback receives only its host and arguments.
     pub fn function_object(
         &self,
-        function: impl Fn(&mut Host<'_>, &[Object]) -> Result<Object, Error> + 'static,
+        function: impl Fn(&mut Host, &[Object]) -> Result<Object, Error> + 'static,
     ) -> Result<Object, Error> {
         let session = self.session();
         let method =
@@ -126,7 +126,7 @@ pub struct FunctionAlias {
 
 impl FunctionAlias {
     /// Detaches the alias. A failed removal can be retried.
-    pub fn unregister(&self, host: &Host<'_>) -> Result<(), Error> {
+    pub fn unregister(&self, host: &Host) -> Result<(), Error> {
         self.registration
             .remove(|| host.destroy_function_alias(&self.name))
     }
@@ -157,10 +157,10 @@ pub struct ExtensionModel {
 }
 
 pub(super) fn add_method_to_model(
-    host: &Host<'_>,
+    host: &Host,
     model: &Object,
     member: Member<'_>,
-    method: impl Fn(&mut Host<'_>, &Object, &[Object]) -> Result<Object, Error> + 'static,
+    method: impl Fn(&mut Host, &Object, &[Object]) -> Result<Object, Error> + 'static,
 ) -> Result<(), Error> {
     let method = sys_provider::method_object(Rc::new(ClosureMethod {
         session: host.session(),
@@ -171,10 +171,10 @@ pub(super) fn add_method_to_model(
 }
 
 pub(super) fn add_property_to_model(
-    host: &Host<'_>,
+    host: &Host,
     model: &Object,
     member: Member<'_>,
-    getter: impl Fn(&mut Host<'_>, &Object) -> Result<Object, Error> + 'static,
+    getter: impl Fn(&mut Host, &Object) -> Result<Object, Error> + 'static,
     setter: Option<Rc<Setter>>,
 ) -> Result<(), Error> {
     let accessor = sys_provider::property_accessor_object(Rc::new(ClosurePropertyAccessor {
@@ -188,17 +188,14 @@ pub(super) fn add_property_to_model(
 
 impl ExtensionModel {
     /// Creates a model object that can extend the named model.
-    pub fn new(host: &Host<'_>, parent_model_name: &str) -> Result<Self, Error> {
+    pub fn new(host: &Host, parent_model_name: &str) -> Result<Self, Error> {
         let parent = host.acquire_named_model(parent_model_name)?;
         Self::with_target(host, ModelTarget::Named(parent))
     }
 
     /// Creates an extension model applied to native objects matching any of
     /// `signatures`.
-    pub fn for_type_signature(
-        host: &Host<'_>,
-        signatures: &[TypeSignature],
-    ) -> Result<Self, Error> {
+    pub fn for_type_signature(host: &Host, signatures: &[TypeSignature]) -> Result<Self, Error> {
         Self::with_target(
             host,
             ModelTarget::TypeSignatureExtension(non_empty(signatures)?),
@@ -208,7 +205,7 @@ impl ExtensionModel {
     /// Creates the model registered for native objects matching any of
     /// `signatures`.
     pub fn for_type_signature_model(
-        host: &Host<'_>,
+        host: &Host,
         signatures: &[TypeSignature],
     ) -> Result<Self, Error> {
         Self::with_target(
@@ -217,7 +214,7 @@ impl ExtensionModel {
         )
     }
 
-    fn with_target(host: &Host<'_>, target: ModelTarget) -> Result<Self, Error> {
+    fn with_target(host: &Host, target: ModelTarget) -> Result<Self, Error> {
         let concept =
             sys_provider::data_model_concept_object(Rc::new(ParentModelConcept { name: None }));
         let model = host.data_model_object(&concept)?;
@@ -238,7 +235,7 @@ impl ExtensionModel {
     pub fn add_read_only_property<'a>(
         &mut self,
         member: impl Into<Member<'a>>,
-        getter: impl Fn(&mut Host<'_>, &Object) -> Result<Object, Error> + 'static,
+        getter: impl Fn(&mut Host, &Object) -> Result<Object, Error> + 'static,
     ) -> Result<(), Error> {
         self.add_property_with_setter(member.into(), getter, None)
     }
@@ -247,8 +244,8 @@ impl ExtensionModel {
     pub fn add_property<'a>(
         &mut self,
         member: impl Into<Member<'a>>,
-        getter: impl Fn(&mut Host<'_>, &Object) -> Result<Object, Error> + 'static,
-        setter: impl Fn(&mut Host<'_>, &Object, &Object) -> Result<(), Error> + 'static,
+        getter: impl Fn(&mut Host, &Object) -> Result<Object, Error> + 'static,
+        setter: impl Fn(&mut Host, &Object, &Object) -> Result<(), Error> + 'static,
     ) -> Result<(), Error> {
         self.add_property_with_setter(member.into(), getter, Some(Rc::new(setter)))
     }
@@ -257,7 +254,7 @@ impl ExtensionModel {
     pub fn add_method<'a>(
         &mut self,
         member: impl Into<Member<'a>>,
-        method: impl Fn(&mut Host<'_>, &Object, &[Object]) -> Result<Object, Error> + 'static,
+        method: impl Fn(&mut Host, &Object, &[Object]) -> Result<Object, Error> + 'static,
     ) -> Result<(), Error> {
         if self.registrations.is_outstanding() {
             return Err(Error::failed(
@@ -275,7 +272,7 @@ impl ExtensionModel {
     fn add_property_with_setter(
         &mut self,
         member: Member<'_>,
-        getter: impl Fn(&mut Host<'_>, &Object) -> Result<Object, Error> + 'static,
+        getter: impl Fn(&mut Host, &Object) -> Result<Object, Error> + 'static,
         setter: Option<Rc<Setter>>,
     ) -> Result<(), Error> {
         if self.registrations.is_outstanding() {
@@ -296,7 +293,7 @@ impl ExtensionModel {
     /// of its type signatures. On failure, rolls back registrations made
     /// by this call. If rollback fails, the error includes the cleanup
     /// failure and the remaining registrations can be removed again.
-    pub fn register(&mut self, host: &Host<'_>) -> Result<(), Error> {
+    pub fn register(&mut self, host: &Host) -> Result<(), Error> {
         self.registrations.register(
             |index| match &self.target {
                 ModelTarget::Named(parent) => {
@@ -313,12 +310,12 @@ impl ExtensionModel {
 
     /// Reverses [`register`](Self::register). Failed removals stay tracked
     /// so another call or dropping the model can retry them.
-    pub fn unregister(&self, host: &Host<'_>) -> Result<(), Error> {
+    pub fn unregister(&self, host: &Host) -> Result<(), Error> {
         self.registrations
             .unregister(|index| self.remove_registration(host, index))
     }
 
-    fn remove_registration(&self, host: &Host<'_>, index: usize) -> Result<(), Error> {
+    fn remove_registration(&self, host: &Host, index: usize) -> Result<(), Error> {
         match &self.target {
             ModelTarget::Named(parent) => parent.with(host).remove_parent_model(&self.model),
             ModelTarget::TypeSignatureModel(signatures)
@@ -328,7 +325,7 @@ impl ExtensionModel {
         }
     }
 
-    fn register_signature(&self, host: &Host<'_>, signature: &TypeSignature) -> Result<(), Error> {
+    fn register_signature(&self, host: &Host, signature: &TypeSignature) -> Result<(), Error> {
         let model = self.model.as_sys();
         if matches!(self.target, ModelTarget::TypeSignatureModel(_)) {
             host.manager()
@@ -343,11 +340,7 @@ impl ExtensionModel {
         }
     }
 
-    fn unregister_signature(
-        &self,
-        host: &Host<'_>,
-        signature: &TypeSignature,
-    ) -> Result<(), Error> {
+    fn unregister_signature(&self, host: &Host, signature: &TypeSignature) -> Result<(), Error> {
         let model = self.model.as_sys();
         if matches!(self.target, ModelTarget::TypeSignatureModel(_)) {
             host.manager()

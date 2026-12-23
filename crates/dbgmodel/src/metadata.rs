@@ -11,7 +11,7 @@ pub struct Metadata(KeyStore);
 
 impl Metadata {
     /// Creates an empty metadata store, optionally inheriting from `parent`.
-    pub fn new(host: &Host<'_>, parent: Option<&Metadata>) -> Result<Self, Error> {
+    pub fn new(host: &Host, parent: Option<&Metadata>) -> Result<Self, Error> {
         host.manager()
             .metadata_store(parent.map(Self::as_sys))
             .map(Self)
@@ -39,7 +39,7 @@ impl Metadata {
     /// the host.
     pub fn get_key<'h, 'a>(
         &self,
-        host: &'h Host<'_>,
+        host: &'h Host,
         key: impl Into<Name<'a>>,
     ) -> Result<ObjectRef<'h>, Error> {
         let value = self.key_value(key)?.map_err(key_error)?;
@@ -49,7 +49,7 @@ impl Metadata {
     /// Reads a metadata key, returning `None` if it is not set.
     pub fn try_get_key<'h, 'a>(
         &self,
-        host: &'h Host<'_>,
+        host: &'h Host,
         key: impl Into<Name<'a>>,
     ) -> Result<Option<ObjectRef<'h>>, Error> {
         match self.key_value(key)? {

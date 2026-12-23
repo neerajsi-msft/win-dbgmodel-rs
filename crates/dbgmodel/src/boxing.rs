@@ -17,7 +17,7 @@ use crate::{Error, Host, Intrinsic, Object, ObjectKind, ObjectRef};
 /// ```
 pub trait BoxObject {
     /// Creates a DbgModel object holding this value.
-    fn box_object(self, host: &Host<'_>) -> Result<Object, Error>;
+    fn box_object(self, host: &Host) -> Result<Object, Error>;
 }
 
 /// Extracts a Rust value from a DbgModel object.
@@ -69,7 +69,7 @@ unbox_tuple!(6, A 0, B 1, C 2, D 3, E 4, F 5);
 unbox_tuple!(7, A 0, B 1, C 2, D 3, E 4, F 5, G 6);
 unbox_tuple!(8, A 0, B 1, C 2, D 3, E 4, F 5, G 6, H 7);
 
-impl Host<'_> {
+impl Host {
     /// Boxes `value` into a DbgModel object.
     pub fn box_value<T: BoxObject>(&self, value: T) -> Result<Object, Error> {
         value.box_object(self)
@@ -84,14 +84,14 @@ impl Object {
 }
 
 impl BoxObject for Object {
-    fn box_object(self, _host: &Host<'_>) -> Result<Object, Error> {
+    fn box_object(self, _host: &Host) -> Result<Object, Error> {
         Ok(self)
     }
 }
 
 /// Boxes the bound object itself.
 impl BoxObject for ObjectRef<'_> {
-    fn box_object(self, _host: &Host<'_>) -> Result<Object, Error> {
+    fn box_object(self, _host: &Host) -> Result<Object, Error> {
         Ok(self.detach())
     }
 }
@@ -104,14 +104,14 @@ impl UnboxObject for Object {
 
 /// Boxes as DbgModel's "no value" object.
 impl BoxObject for () {
-    fn box_object(self, host: &Host<'_>) -> Result<Object, Error> {
+    fn box_object(self, host: &Host) -> Result<Object, Error> {
         host.no_value()
     }
 }
 
 /// `None` boxes as DbgModel's "no value" object.
 impl<T: BoxObject> BoxObject for Option<T> {
-    fn box_object(self, host: &Host<'_>) -> Result<Object, Error> {
+    fn box_object(self, host: &Host) -> Result<Object, Error> {
         match self {
             Some(value) => value.box_object(host),
             None => host.no_value(),
@@ -123,7 +123,7 @@ impl<'a, T> BoxObject for &'a Option<T>
 where
     &'a T: BoxObject,
 {
-    fn box_object(self, host: &Host<'_>) -> Result<Object, Error> {
+    fn box_object(self, host: &Host) -> Result<Object, Error> {
         self.as_ref().box_object(host)
     }
 }
@@ -140,19 +140,19 @@ impl<T: UnboxObject> UnboxObject for Option<T> {
 }
 
 impl BoxObject for &str {
-    fn box_object(self, host: &Host<'_>) -> Result<Object, Error> {
+    fn box_object(self, host: &Host) -> Result<Object, Error> {
         dbgmodel_sys::bstr_from_str(self)?.box_object(host)
     }
 }
 
 impl BoxObject for &String {
-    fn box_object(self, host: &Host<'_>) -> Result<Object, Error> {
+    fn box_object(self, host: &Host) -> Result<Object, Error> {
         self.as_str().box_object(host)
     }
 }
 
 impl BoxObject for String {
-    fn box_object(self, host: &Host<'_>) -> Result<Object, Error> {
+    fn box_object(self, host: &Host) -> Result<Object, Error> {
         self.as_str().box_object(host)
     }
 }
@@ -166,13 +166,13 @@ impl UnboxObject for String {
 
 /// Transfers the BSTR without transcoding or cloning it.
 impl BoxObject for BSTR {
-    fn box_object(self, host: &Host<'_>) -> Result<Object, Error> {
+    fn box_object(self, host: &Host) -> Result<Object, Error> {
         host.intrinsic(dbgmodel_sys::Intrinsic::String(self))
     }
 }
 
 impl BoxObject for &BSTR {
-    fn box_object(self, host: &Host<'_>) -> Result<Object, Error> {
+    fn box_object(self, host: &Host) -> Result<Object, Error> {
         host.manager()
             .string_object(self)
             .map(Object::from_sys)
@@ -181,7 +181,7 @@ impl BoxObject for &BSTR {
 }
 
 impl BoxObject for &U16CStr {
-    fn box_object(self, host: &Host<'_>) -> Result<Object, Error> {
+    fn box_object(self, host: &Host) -> Result<Object, Error> {
         BSTR::from_wide(self.as_slice()).box_object(host)
     }
 }
@@ -196,13 +196,13 @@ impl UnboxObject for BSTR {
 macro_rules! intrinsic {
     ($ty:ty, $variant:ident, $unbox:expr) => {
         impl BoxObject for $ty {
-            fn box_object(self, host: &Host<'_>) -> Result<Object, Error> {
+            fn box_object(self, host: &Host) -> Result<Object, Error> {
                 Intrinsic::$variant(self).box_object(host)
             }
         }
 
         impl BoxObject for &$ty {
-            fn box_object(self, host: &Host<'_>) -> Result<Object, Error> {
+            fn box_object(self, host: &Host) -> Result<Object, Error> {
                 (*self).box_object(host)
             }
         }

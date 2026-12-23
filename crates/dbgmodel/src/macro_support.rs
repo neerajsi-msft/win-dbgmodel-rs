@@ -72,11 +72,11 @@ impl IntoComparison for i32 {
 /// Boxes each element of a tuple or vector, e.g. deconstructor arguments.
 #[doc(hidden)]
 pub trait BoxValues {
-    fn box_values(self, host: &Host<'_>) -> Result<Vec<Object>, Error>;
+    fn box_values(self, host: &Host) -> Result<Vec<Object>, Error>;
 }
 
 impl<T: BoxObject> BoxValues for Vec<T> {
-    fn box_values(self, host: &Host<'_>) -> Result<Vec<Object>, Error> {
+    fn box_values(self, host: &Host) -> Result<Vec<Object>, Error> {
         self.into_iter()
             .map(|value| value.box_object(host))
             .collect()
@@ -87,7 +87,7 @@ macro_rules! box_tuple {
     ($($name:ident $index:tt),*) => {
         impl<$($name: BoxObject),*> BoxValues for ($($name,)*) {
             #[allow(unused_variables)]
-            fn box_values(self, host: &Host<'_>) -> Result<Vec<Object>, Error> {
+            fn box_values(self, host: &Host) -> Result<Vec<Object>, Error> {
                 Ok(vec![$(self.$index.box_object(host)?),*])
             }
         }

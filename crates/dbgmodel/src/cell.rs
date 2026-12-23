@@ -91,7 +91,7 @@ impl<T> ModelCell<T> {
     ///
     /// Fails with `E_ILLEGAL_METHOD_CALL` if the value is exclusively
     /// borrowed by a caller further up the stack.
-    pub fn try_borrow<'h>(&'h self, _host: &'h Host<'_>) -> Result<Ref<'h, T>, Error> {
+    pub fn try_borrow<'h>(&'h self, _host: &'h Host) -> Result<Ref<'h, T>, Error> {
         self.value.try_borrow().map_err(|_| {
             Error::new(
                 E_ILLEGAL_METHOD_CALL,
@@ -106,7 +106,7 @@ impl<T> ModelCell<T> {
     /// Fails with `E_ILLEGAL_METHOD_CALL` if the value is borrowed by a
     /// caller further up the stack, for example by a property getter whose
     /// engine call re-entered this extension.
-    pub fn try_borrow_mut<'h>(&'h self, _host: &'h mut Host<'_>) -> Result<RefMut<'h, T>, Error> {
+    pub fn try_borrow_mut<'h>(&'h self, _host: &'h mut Host) -> Result<RefMut<'h, T>, Error> {
         self.value.try_borrow_mut().map_err(|_| {
             Error::new(
                 E_ILLEGAL_METHOD_CALL,

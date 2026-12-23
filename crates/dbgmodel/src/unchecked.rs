@@ -31,24 +31,24 @@ use crate::{
 pub fn with_interfaces<R>(
     manager: sys::manager::DataModelManager,
     debug_host: sys::host::DebugHost,
-    f: impl FnOnce(&mut Host<'_>) -> R,
+    f: impl FnOnce(&mut Host) -> R,
 ) -> R {
     Host::with_interfaces(manager, debug_host, f)
 }
 
 /// Returns the raw data model manager behind `host`.
-pub fn manager<'h>(host: &'h Host<'_>) -> &'h sys::manager::DataModelManager {
+pub fn manager(host: &Host) -> &sys::manager::DataModelManager {
     host.manager()
 }
 
 /// Returns the raw debug host behind `host`.
-pub fn debug_host<'h>(host: &'h Host<'_>) -> &'h sys::host::DebugHost {
+pub fn debug_host(host: &Host) -> &sys::host::DebugHost {
     host.debug_host()
 }
 
 /// Wraps a raw data model concept in a model object.
 pub fn data_model_object(
-    host: &Host<'_>,
+    host: &Host,
     concept: &sys::concepts::DataModelConcept,
 ) -> Result<Object, Error> {
     host.data_model_object(concept)
@@ -56,17 +56,14 @@ pub fn data_model_object(
 
 /// Wraps a raw property accessor in a property object.
 pub fn property_accessor_object(
-    host: &Host<'_>,
+    host: &Host,
     accessor: &sys::concepts::PropertyAccessor,
 ) -> Result<Object, Error> {
     host.property_accessor_object(accessor)
 }
 
 /// Wraps a raw method in a method object.
-pub fn method_object(
-    host: &Host<'_>,
-    method: &sys::concepts::ModelMethod,
-) -> Result<Object, Error> {
+pub fn method_object(host: &Host, method: &sys::concepts::ModelMethod) -> Result<Object, Error> {
     host.method_object(method)
 }
 

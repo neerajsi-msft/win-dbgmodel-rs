@@ -413,7 +413,7 @@ fn expand_model(
             implementation.items.push(parse_quote! {
                 /// Creates this model for `signatures` without registering it.
                 pub fn create_dbgmodel_model_for(
-                    host: &::dbgmodel::Host<'_>,
+                    host: &::dbgmodel::Host,
                     signatures: &[::dbgmodel::TypeSignature],
                 ) -> ::core::result::Result<::dbgmodel::ExtensionModel, ::dbgmodel::Error> {
                     let mut extension = ::dbgmodel::ExtensionModel::#constructor(host, signatures)?;
@@ -470,7 +470,7 @@ fn expand_model(
     implementation.items.push(parse_quote! {
         /// Creates this model without registering it.
         pub fn create_dbgmodel_model(
-            host: &::dbgmodel::Host<'_>,
+            host: &::dbgmodel::Host,
         ) -> ::core::result::Result<::dbgmodel::ExtensionModel, ::dbgmodel::Error> {
             #create_body
         }
@@ -825,7 +825,7 @@ fn expand_instance_model(
     implementation.items.push(parse_quote! {
         #[allow(unused_mut)]
         pub fn register_dbgmodel_instance_model(
-            host: &::dbgmodel::Host<'_>,
+            host: &::dbgmodel::Host,
         ) -> ::core::result::Result<::dbgmodel::TypedInstanceModel<Self>, ::dbgmodel::Error> {
             let mut model = #create;
             #(#constructors)*
@@ -864,7 +864,7 @@ fn instance_boxing(ty: &Type, condition: &Tokens) -> Tokens {
         }
         #[cfg(#condition)]
         impl ::dbgmodel::BoxObject for #ty {
-            fn box_object(self, host: &::dbgmodel::Host<'_>) -> ::core::result::Result<::dbgmodel::Object, ::dbgmodel::Error> {
+            fn box_object(self, host: &::dbgmodel::Host) -> ::core::result::Result<::dbgmodel::Object, ::dbgmodel::Error> {
                 host.create_instance(self)
             }
         }
@@ -1521,7 +1521,7 @@ mod tests {
     #[test]
     fn detects_host_parameters_in_any_leading_position() {
         let signature: Signature =
-            syn::parse_str("fn f(&self, host: &dbgmodel::Host<'_>, context: &Object, count: u32)")
+            syn::parse_str("fn f(&self, host: &dbgmodel::Host, context: &Object, count: u32)")
                 .unwrap();
         let shape = Shape::analyze(&signature).unwrap();
         assert_eq!(

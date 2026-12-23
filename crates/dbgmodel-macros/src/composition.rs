@@ -44,7 +44,7 @@ pub(super) fn derive(input: DeriveInput) -> syn::Result<Tokens> {
     let reverse = fields.iter().rev();
     Ok(quote! {
         impl ::dbgmodel::Extension for #ty {
-            fn initialize(host: &mut ::dbgmodel::Host<'_>) -> ::core::result::Result<Self, ::dbgmodel::Error> {
+            fn initialize(host: &mut ::dbgmodel::Host) -> ::core::result::Result<Self, ::dbgmodel::Error> {
                 let _ = &host;
                 #create
             }
@@ -235,12 +235,12 @@ impl Group {
                 #(#fields)*
             }
             impl __DbgModelRegistrations {
-                pub(crate) fn register(&self, host: &::dbgmodel::Host<'_>, __state: &::std::rc::Rc<<Self as ::dbgmodel::__private::RegisteredModule>::State>)
+                pub(crate) fn register(&self, host: &::dbgmodel::Host, __state: &::std::rc::Rc<<Self as ::dbgmodel::__private::RegisteredModule>::State>)
                     -> ::core::result::Result<(), ::dbgmodel::Error> {
                     #(#register)*
                     ::core::result::Result::Ok(())
                 }
-                pub(crate) fn unregister(&self, host: &::dbgmodel::Host<'_>) -> ::core::result::Result<(), ::dbgmodel::Error> {
+                pub(crate) fn unregister(&self, host: &::dbgmodel::Host) -> ::core::result::Result<(), ::dbgmodel::Error> {
                     ::dbgmodel::__private::cleanup([#(#unregister)*])
                 }
             }

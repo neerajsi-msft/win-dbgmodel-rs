@@ -37,7 +37,7 @@
 //! to the same host, so chains need the host only once:
 //!
 //! ```no_run
-//! # fn f(host: &dbgmodel::Host<'_>, process: &dbgmodel::Object) -> Result<(), dbgmodel::Error> {
+//! # fn f(host: &dbgmodel::Host, process: &dbgmodel::Object) -> Result<(), dbgmodel::Error> {
 //! for thread in process.with(host).get_key("Threads")?.iter()? {
 //!     let _id: u64 = thread?.value().get_key("Id")?.try_into()?;
 //! }

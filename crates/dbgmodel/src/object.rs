@@ -73,7 +73,7 @@ impl Object {
     }
 
     /// Binds this object to `host`, giving access to engine operations.
-    pub fn with<'h>(&'h self, host: &'h Host<'_>) -> ObjectRef<'h> {
+    pub fn with<'h>(&'h self, host: &'h Host) -> ObjectRef<'h> {
         ObjectRef {
             host,
             object: Cow::Borrowed(self),
@@ -279,7 +279,7 @@ impl AsRef<Object> for Object {
 /// return `ObjectRef`s bound to the same host, so chains read naturally:
 ///
 /// ```no_run
-/// # fn f(host: &dbgmodel::Host<'_>, context: &dbgmodel::Object) -> Result<(), dbgmodel::Error> {
+/// # fn f(host: &dbgmodel::Host, context: &dbgmodel::Object) -> Result<(), dbgmodel::Error> {
 /// let first = context.with(host).get_key("Threads")?.index(&[host.box_value(0u64)?])?;
 /// let stored: dbgmodel::Object = first.detach();
 /// # Ok(()) }
@@ -292,7 +292,7 @@ impl AsRef<Object> for Object {
 /// called with that host.
 #[derive(Clone)]
 pub struct ObjectRef<'h> {
-    host: &'h Host<'h>,
+    host: &'h Host,
     object: Cow<'h, Object>,
 }
 
@@ -317,7 +317,7 @@ impl From<ObjectRef<'_>> for Object {
 }
 
 impl<'h> ObjectRef<'h> {
-    pub(crate) fn new(host: &'h Host<'_>, object: Object) -> Self {
+    pub(crate) fn new(host: &'h Host, object: Object) -> Self {
         Self {
             host,
             object: Cow::Owned(object),
@@ -333,7 +333,7 @@ impl<'h> ObjectRef<'h> {
     }
 
     /// Returns the host this view is bound to.
-    pub fn host(&self) -> &'h Host<'h> {
+    pub fn host(&self) -> &'h Host {
         self.host
     }
 

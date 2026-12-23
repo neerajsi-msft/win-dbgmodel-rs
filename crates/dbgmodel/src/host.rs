@@ -46,45 +46,47 @@ impl Session {
 /// extension, so the borrow checker prevents engine calls through this token
 /// while it is exclusively borrowed: see [`ModelCell`].
 ///
-/// A `Host` is neither `Clone` nor `Copy` and cannot be constructed by user
-/// code. The crate creates one for extension initialization and
+/// Each token owns a share of the session, but callbacks only borrow the
+/// token. A `Host` is neither `Clone` nor `Copy` and cannot be constructed
+/// by user code. The crate creates one for extension initialization and
 /// uninitialization and a fresh one on entry to every provider callback
 /// (including re-entrant ones). Tests and embedders that hold the DbgModel
 /// interfaces themselves can use `dbgmodel::unchecked::with_interfaces`
 /// (`unchecked` feature).
 ///
 /// [`ModelCell`]: crate::ModelCell
-pub struct Host<'a> {
-    session: &'a Rc<Session>,
+pub struct Host {
+    session: Rc<Session>,
 }
 
-impl<'a> Host<'a> {
+impl Host {
     /// Mints a token for `session`. Only the crate's entry points call this.
-    pub(crate) fn new(session: &'a Rc<Session>) -> Self {
-        Self { session }
+    pub(crate) fn new(session: &Rc<Session>) -> Self {
+        Self {
+            session: Rc::clone(session),
+        }
     }
 
     /// Returns a new reference to the session, for adapters that outlive the
     /// current call.
     pub(crate) fn session(&self) -> Rc<Session> {
-        Rc::clone(self.session)
+        Rc::clone(&self.session)
     }
-}
 
-impl Host<'_> {
     /// Runs `f` with a host token for the supplied DbgModel interfaces; see
     /// `unchecked::with_interfaces`.
     #[cfg_attr(not(feature = "unchecked"), allow(dead_code))]
     pub(crate) fn with_interfaces<R>(
         manager: DataModelManager,
         debug_host: DebugHost,
-        f: impl FnOnce(&mut Host<'_>) -> R,
+        f: impl FnOnce(&mut Host) -> R,
     ) -> R {
-        let session = Rc::new(Session {
-            manager,
-            debug_host,
-        });
-        f(&mut Host::new(&session))
+        f(&mut Host {
+            session: Rc::new(Session {
+                manager,
+                debug_host,
+            }),
+        })
     }
 
     /// Returns the raw data model manager.

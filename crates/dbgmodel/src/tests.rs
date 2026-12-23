@@ -9,7 +9,7 @@ use crate::{
     w, BoxObject, Error, Host, Intrinsic, Metadata, Object, ObjectKind, TypedInstanceModel, BSTR,
 };
 
-fn with_host(test: impl FnOnce(&mut Host<'_>)) {
+fn with_host(test: impl FnOnce(&mut Host)) {
     let (manager, debug_host) = dbgmodel_sys::manager::acquire_data_model().unwrap();
     Host::with_interfaces(manager, debug_host, test);
 }
@@ -438,7 +438,7 @@ fn lazy_iteration_does_not_mistake_a_bounds_error_for_exhaustion() {
 fn lazy_boxing_rejects_reentrant_reset_and_can_restart_after_failure() {
     struct Reenter(Rc<Cell<Option<ModelIterator>>>);
     impl BoxObject for Reenter {
-        fn box_object(self, host: &Host<'_>) -> Result<Object, Error> {
+        fn box_object(self, host: &Host) -> Result<Object, Error> {
             if let Some(iterator) = self.0.take() {
                 iterator.reset()?;
             }

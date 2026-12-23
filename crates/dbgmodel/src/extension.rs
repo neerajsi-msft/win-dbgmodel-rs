@@ -17,7 +17,7 @@ const EXTENSION_CLEANUP_PENDING: u8 = 4;
 
 struct Loaded {
     session: Rc<Session>,
-    detach: fn(&Host<'_>) -> Result<(), Error>,
+    detach: fn(&Host) -> Result<(), Error>,
 }
 
 thread_local! {
@@ -31,7 +31,7 @@ thread_local! {
 /// generate the exports and compose the declared model modules.
 pub trait Extension: Sized + 'static {
     /// Constructs the state before model registration.
-    fn initialize(host: &mut Host<'_>) -> Result<Self, Error>;
+    fn initialize(host: &mut Host) -> Result<Self, Error>;
 }
 
 /// Access to a module's typed registrations in the current extension.
@@ -49,8 +49,8 @@ pub trait RegisteredModule: Sized {
 #[doc(hidden)]
 #[cfg(feature = "linkme")]
 pub struct ModelEntry {
-    pub register: fn(&Host<'_>) -> Result<(), Error>,
-    pub unregister: fn(&Host<'_>) -> Result<(), Error>,
+    pub register: fn(&Host) -> Result<(), Error>,
+    pub unregister: fn(&Host) -> Result<(), Error>,
 }
 
 #[doc(hidden)]
@@ -97,7 +97,7 @@ impl<R> Default for RegistrationSlot<R> {
 }
 
 #[cfg(feature = "linkme")]
-pub fn register_models(host: &Host<'_>) -> Result<(), Error> {
+pub fn register_models(host: &Host) -> Result<(), Error> {
     for entry in MODELS {
         (entry.register)(host)?;
     }
@@ -105,7 +105,7 @@ pub fn register_models(host: &Host<'_>) -> Result<(), Error> {
 }
 
 #[cfg(feature = "linkme")]
-pub fn unregister_models(host: &Host<'_>) -> Result<(), Error> {
+pub fn unregister_models(host: &Host) -> Result<(), Error> {
     cleanup(MODELS.iter().rev().map(|entry| (entry.unregister)(host)))
 }
 
@@ -152,7 +152,7 @@ fn teardown<T>(
     }
 }
 
-fn detach_models(expected: u8, uninitialize: impl FnOnce(&mut Host<'_>)) -> Result<(), Error> {
+fn detach_models(expected: u8, uninitialize: impl FnOnce(&mut Host)) -> Result<(), Error> {
     EXTENSION_SESSION.with(|slot| {
         teardown(&EXTENSION_STATE, slot, expected, |loaded| {
             let mut host = Host::new(&loaded.session);
@@ -163,9 +163,9 @@ fn detach_models(expected: u8, uninitialize: impl FnOnce(&mut Host<'_>)) -> Resu
 }
 
 pub(crate) fn initialize_extension(
-    initialize: impl FnOnce(&mut Host<'_>) -> Result<(), Error>,
-    uninitialize: impl FnOnce(&mut Host<'_>),
-    detach: fn(&Host<'_>) -> Result<(), Error>,
+    initialize: impl FnOnce(&mut Host) -> Result<(), Error>,
+    uninitialize: impl FnOnce(&mut Host),
+    detach: fn(&Host) -> Result<(), Error>,
 ) -> Result<(), Error> {
     EXTENSION_STATE
         .compare_exchange(
@@ -203,7 +203,7 @@ pub(crate) fn initialize_extension(
     }
 }
 
-pub(crate) fn uninitialize_extension(uninitialize: impl FnOnce(&mut Host<'_>)) {
+pub(crate) fn uninitialize_extension(uninitialize: impl FnOnce(&mut Host)) {
     if let Err(error) = detach_models(EXTENSION_INITIALIZED, uninitialize) {
         eprintln!("failed to unregister DbgModel extension models: {error}");
     }
@@ -242,9 +242,9 @@ pub mod __private {
     /// Must be called only from the extension's DbgEng initialization callback.
     #[allow(unsafe_code)]
     pub unsafe fn initialize_extension(
-        initialize: impl FnOnce(&mut crate::Host<'_>) -> Result<(), crate::Error>,
-        uninitialize: impl FnOnce(&mut crate::Host<'_>),
-        detach: fn(&crate::Host<'_>) -> Result<(), crate::Error>,
+        initialize: impl FnOnce(&mut crate::Host) -> Result<(), crate::Error>,
+        uninitialize: impl FnOnce(&mut crate::Host),
+        detach: fn(&crate::Host) -> Result<(), crate::Error>,
     ) -> Result<(), crate::Error> {
         crate::extension::initialize_extension(initialize, uninitialize, detach)
     }
@@ -253,7 +253,7 @@ pub mod __private {
     ///
     /// Must be called only from the extension's DbgEng uninitialization callback.
     #[allow(unsafe_code)]
-    pub unsafe fn uninitialize_extension(uninitialize: impl FnOnce(&mut crate::Host<'_>)) {
+    pub unsafe fn uninitialize_extension(uninitialize: impl FnOnce(&mut crate::Host)) {
         crate::extension::uninitialize_extension(uninitialize)
     }
 
@@ -293,13 +293,13 @@ pub mod __private {
 macro_rules! extension_entry {
     (@parse [$($initialize:path)?] [$($uninitialize:path)?] [$($notify:path)?]) => {
         $crate::extension_entry!(@exports
-            initialize = |host: &mut $crate::Host<'_>| -> ::core::result::Result<(), $crate::Error> {
+            initialize = |host: &mut $crate::Host| -> ::core::result::Result<(), $crate::Error> {
                 $crate::__private::register_models(host)?;
                 $( $initialize(host)?; )?
                 let _ = host;
                 ::core::result::Result::Ok(())
             },
-            uninitialize = |host: &mut $crate::Host<'_>| {
+            uninitialize = |host: &mut $crate::Host| {
                 $( $uninitialize(host); )?
                 let _ = host;
             },

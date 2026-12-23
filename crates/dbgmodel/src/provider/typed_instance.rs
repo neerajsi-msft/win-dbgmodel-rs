@@ -19,17 +19,15 @@ use super::Member;
 use crate::host::Session;
 use crate::{BoxObject, Error, Host, Metadata, ModelCell, Object, UnboxArguments, UnboxObject};
 
-type InstanceConstructor = dyn Fn(&mut Host<'_>, &[Object]) -> Result<Object, Error> + 'static;
-type IterableGenerator = dyn Fn(&Host<'_>, &Object) -> Result<sys_concepts::ModelIterator, Error>;
-type IteratorFactory<I> = dyn Fn(&Host<'_>) -> Result<I, Error>;
-type IndexGetter = dyn Fn(&mut Host<'_>, &Object, &[Object]) -> Result<Object, Error> + 'static;
-type IndexSetter =
-    dyn Fn(&mut Host<'_>, &Object, &[Object], &Object) -> Result<(), Error> + 'static;
-type DisplayString =
-    dyn Fn(&mut Host<'_>, &Object, Option<&Metadata>) -> Result<BSTR, Error> + 'static;
-type Equality = dyn Fn(&mut Host<'_>, &Object, &Object) -> Result<bool, Error> + 'static;
-type Comparison = dyn Fn(&mut Host<'_>, &Object, &Object) -> Result<i32, Error> + 'static;
-type Deconstructor = dyn Fn(&mut Host<'_>, &Object) -> Result<Vec<Object>, Error> + 'static;
+type InstanceConstructor = dyn Fn(&mut Host, &[Object]) -> Result<Object, Error> + 'static;
+type IterableGenerator = dyn Fn(&Host, &Object) -> Result<sys_concepts::ModelIterator, Error>;
+type IteratorFactory<I> = dyn Fn(&Host) -> Result<I, Error>;
+type IndexGetter = dyn Fn(&mut Host, &Object, &[Object]) -> Result<Object, Error> + 'static;
+type IndexSetter = dyn Fn(&mut Host, &Object, &[Object], &Object) -> Result<(), Error> + 'static;
+type DisplayString = dyn Fn(&mut Host, &Object, Option<&Metadata>) -> Result<BSTR, Error> + 'static;
+type Equality = dyn Fn(&mut Host, &Object, &Object) -> Result<bool, Error> + 'static;
+type Comparison = dyn Fn(&mut Host, &Object, &Object) -> Result<i32, Error> + 'static;
+type Deconstructor = dyn Fn(&mut Host, &Object) -> Result<Vec<Object>, Error> + 'static;
 
 /// The payload stored in each instance's context for its typed model.
 struct InstanceData {
@@ -356,7 +354,7 @@ fn typed_instance_value<T: 'static>(
 
 /// Runs `f` with a shared borrow of the instance's data; `host` stays usable.
 fn read<T: 'static, R>(
-    host: &Host<'_>,
+    host: &Host,
     instance: &Object,
     model_id: u64,
     f: impl FnOnce(&T) -> Result<R, Error>,
@@ -369,7 +367,7 @@ fn read<T: 'static, R>(
 /// Runs `f` with an exclusive borrow of the instance's data without passing
 /// it the host token.
 fn write<T: 'static, R>(
-    host: &mut Host<'_>,
+    host: &mut Host,
     instance: &Object,
     model_id: u64,
     f: impl FnOnce(&mut T) -> Result<R, Error>,
@@ -380,7 +378,7 @@ fn write<T: 'static, R>(
 }
 
 fn typed_instance_object<T: 'static>(
-    host: &Host<'_>,
+    host: &Host,
     context: &TypedInstanceContext,
     value: T,
 ) -> Result<Object, Error> {
@@ -423,19 +421,19 @@ pub struct TypedInstanceModel<T: 'static> {
 
 impl<T: 'static> TypedInstanceModel<T> {
     /// Creates an anonymous typed instance model.
-    pub fn new(host: &Host<'_>) -> Result<Self, Error> {
+    pub fn new(host: &Host) -> Result<Self, Error> {
         Self::create(host, None)
     }
 
     /// Creates and registers a named model, enabling DbgModel construction.
-    pub fn named(host: &Host<'_>, name: &str) -> Result<Self, Error> {
+    pub fn named(host: &Host, name: &str) -> Result<Self, Error> {
         let mut model = Self::named_unregistered(host, name)?;
         model.register_name(host)?;
         Ok(model)
     }
 
     #[doc(hidden)]
-    pub fn named_unregistered(host: &Host<'_>, name: &str) -> Result<Self, Error> {
+    pub fn named_unregistered(host: &Host, name: &str) -> Result<Self, Error> {
         if name.is_empty() {
             return Err(Error::new(E_INVALIDARG, "named model name cannot be empty"));
         }
@@ -443,7 +441,7 @@ impl<T: 'static> TypedInstanceModel<T> {
     }
 
     #[doc(hidden)]
-    pub fn register_name(&mut self, host: &Host<'_>) -> Result<(), Error> {
+    pub fn register_name(&mut self, host: &Host) -> Result<(), Error> {
         if let Some(name) = &self.name {
             if !self.registration.is_outstanding() {
                 host.register_named_model(name, &self.context.model)?;
@@ -453,7 +451,7 @@ impl<T: 'static> TypedInstanceModel<T> {
         Ok(())
     }
 
-    fn create(host: &Host<'_>, name: Option<&str>) -> Result<Self, Error> {
+    fn create(host: &Host, name: Option<&str>) -> Result<Self, Error> {
         let name = name.map(Rc::<str>::from);
         let concept = sys_provider::data_model_concept_object(Rc::new(ParentModelConcept {
             name: name.clone(),
@@ -474,7 +472,7 @@ impl<T: 'static> TypedInstanceModel<T> {
     }
 
     /// Creates an object carrying `value` and inheriting this model's members.
-    pub fn create_instance(&self, host: &Host<'_>, value: T) -> Result<Object, Error> {
+    pub fn create_instance(&self, host: &Host, value: T) -> Result<Object, Error> {
         typed_instance_object(host, &self.context, value)
     }
 
@@ -497,7 +495,7 @@ impl<T: 'static> TypedInstanceModel<T> {
     }
 
     /// A host for registration-time calls on this model's own objects.
-    fn host(&self) -> Host<'_> {
+    fn host(&self) -> Host {
         Host::new(&self.context.session)
     }
 
@@ -505,7 +503,7 @@ impl<T: 'static> TypedInstanceModel<T> {
     pub fn add_read_only_property<'a>(
         &mut self,
         member: impl Into<Member<'a>>,
-        getter: impl Fn(&Host<'_>, &Object, &T) -> Result<Object, Error> + 'static,
+        getter: impl Fn(&Host, &Object, &T) -> Result<Object, Error> + 'static,
     ) -> Result<(), Error> {
         let model_id = self.context.model_id;
         add_property_to_model(
@@ -513,7 +511,7 @@ impl<T: 'static> TypedInstanceModel<T> {
             &self.context.model,
             member.into(),
             move |host, instance| {
-                let host: &Host<'_> = host;
+                let host: &Host = host;
                 read(host, instance, model_id, |value| {
                     getter(host, instance, value)
                 })
@@ -530,24 +528,22 @@ impl<T: 'static> TypedInstanceModel<T> {
     pub fn add_property<'a, V: UnboxObject + 'static>(
         &mut self,
         member: impl Into<Member<'a>>,
-        getter: impl Fn(&Host<'_>, &Object, &T) -> Result<Object, Error> + 'static,
+        getter: impl Fn(&Host, &Object, &T) -> Result<Object, Error> + 'static,
         setter: impl Fn(&Object, &mut T, V) -> Result<(), Error> + 'static,
     ) -> Result<(), Error> {
         let model_id = self.context.model_id;
-        let setter = Rc::new(
-            move |host: &mut Host<'_>, instance: &Object, value: &Object| {
-                let value = V::unbox_object(value)?;
-                write(host, instance, model_id, |data| {
-                    setter(instance, data, value)
-                })
-            },
-        );
+        let setter = Rc::new(move |host: &mut Host, instance: &Object, value: &Object| {
+            let value = V::unbox_object(value)?;
+            write(host, instance, model_id, |data| {
+                setter(instance, data, value)
+            })
+        });
         add_property_to_model(
             &self.host(),
             &self.context.model,
             member.into(),
             move |host, instance| {
-                let host: &Host<'_> = host;
+                let host: &Host = host;
                 read(host, instance, model_id, |value| {
                     getter(host, instance, value)
                 })
@@ -595,7 +591,7 @@ impl<T: 'static> TypedInstanceModel<T> {
     pub fn add_read_only_method<'a>(
         &mut self,
         member: impl Into<Member<'a>>,
-        method: impl Fn(&Host<'_>, &Object, &T, &[Object]) -> Result<Object, Error> + 'static,
+        method: impl Fn(&Host, &Object, &T, &[Object]) -> Result<Object, Error> + 'static,
     ) -> Result<(), Error> {
         let model_id = self.context.model_id;
         add_method_to_model(
@@ -603,7 +599,7 @@ impl<T: 'static> TypedInstanceModel<T> {
             &self.context.model,
             member.into(),
             move |host, instance, arguments| {
-                let host: &Host<'_> = host;
+                let host: &Host = host;
                 read(host, instance, model_id, |value| {
                     method(host, instance, value, arguments)
                 })
@@ -618,7 +614,7 @@ impl<T: 'static> TypedInstanceModel<T> {
     /// For on-demand generation, see [`Self::add_lazy_iterable`].
     pub fn add_iterable(
         &mut self,
-        generator: impl Fn(&Host<'_>, &Object, &T) -> Result<Vec<Object>, Error> + 'static,
+        generator: impl Fn(&Host, &Object, &T) -> Result<Vec<Object>, Error> + 'static,
     ) -> Result<(), Error> {
         let model_id = self.context.model_id;
         self.set_iterable_concept(move |host, instance| {
@@ -648,7 +644,7 @@ impl<T: 'static> TypedInstanceModel<T> {
     /// ```
     pub fn add_lazy_iterable<I, V>(
         &mut self,
-        factory: impl Fn(&Host<'_>, &Object, &T) -> Result<I, Error> + 'static,
+        factory: impl Fn(&Host, &Object, &T) -> Result<I, Error> + 'static,
     ) -> Result<(), Error>
     where
         I: Iterator<Item = Result<V, Error>> + 'static,
@@ -659,7 +655,7 @@ impl<T: 'static> TypedInstanceModel<T> {
         self.set_iterable_concept(move |host, instance| {
             let factory = Rc::clone(&factory);
             let instance = instance.clone();
-            let restart = move |host: &Host<'_>| {
+            let restart = move |host: &Host| {
                 read(host, &instance, model_id, |value| {
                     factory(host, &instance, value)
                 })
@@ -675,7 +671,7 @@ impl<T: 'static> TypedInstanceModel<T> {
 
     fn set_iterable_concept<I: sys_provider::ModelIterator>(
         &self,
-        create: impl Fn(&Host<'_>, &Object) -> Result<I, Error> + 'static,
+        create: impl Fn(&Host, &Object) -> Result<I, Error> + 'static,
     ) -> Result<(), Error> {
         let concept = sys_provider::iterable_concept_object(Rc::new(TypedIterableConcept {
             session: Rc::clone(&self.context.session),
@@ -693,7 +689,7 @@ impl<T: 'static> TypedInstanceModel<T> {
     pub fn add_read_only_indexer(
         &mut self,
         dimensionality: u64,
-        getter: impl Fn(&Host<'_>, &Object, &T, &[Object]) -> Result<Object, Error> + 'static,
+        getter: impl Fn(&Host, &Object, &T, &[Object]) -> Result<Object, Error> + 'static,
     ) -> Result<(), Error> {
         let getter = self.index_getter(getter);
         self.set_indexable_concept(dimensionality, getter, None)
@@ -708,7 +704,7 @@ impl<T: 'static> TypedInstanceModel<T> {
     pub fn add_indexer<I, V>(
         &mut self,
         dimensionality: u64,
-        getter: impl Fn(&Host<'_>, &Object, &T, &[Object]) -> Result<Object, Error> + 'static,
+        getter: impl Fn(&Host, &Object, &T, &[Object]) -> Result<Object, Error> + 'static,
         setter: impl Fn(&Object, &mut T, I, V) -> Result<(), Error> + 'static,
     ) -> Result<(), Error>
     where
@@ -718,7 +714,7 @@ impl<T: 'static> TypedInstanceModel<T> {
         let model_id = self.context.model_id;
         let getter = self.index_getter(getter);
         let setter = Rc::new(
-            move |host: &mut Host<'_>, instance: &Object, indexers: &[Object], value: &Object| {
+            move |host: &mut Host, instance: &Object, indexers: &[Object], value: &Object| {
                 let indices = I::unbox_arguments(indexers, "indexer")?;
                 let value = V::unbox_object(value)?;
                 write(host, instance, model_id, |data| {
@@ -731,12 +727,12 @@ impl<T: 'static> TypedInstanceModel<T> {
 
     fn index_getter(
         &self,
-        getter: impl Fn(&Host<'_>, &Object, &T, &[Object]) -> Result<Object, Error> + 'static,
+        getter: impl Fn(&Host, &Object, &T, &[Object]) -> Result<Object, Error> + 'static,
     ) -> Rc<IndexGetter> {
         let model_id = self.context.model_id;
         Rc::new(
-            move |host: &mut Host<'_>, instance: &Object, indexers: &[Object]| {
-                let host: &Host<'_> = host;
+            move |host: &mut Host, instance: &Object, indexers: &[Object]| {
+                let host: &Host = host;
                 read(host, instance, model_id, |value| {
                     getter(host, instance, value, indexers)
                 })
@@ -771,7 +767,7 @@ impl<T: 'static> TypedInstanceModel<T> {
     /// request. The returned string is intended for display, not parsing.
     pub fn add_display_string(
         &mut self,
-        display_string: impl Fn(&Host<'_>, &Object, &T, Option<&Metadata>) -> Result<String, Error>
+        display_string: impl Fn(&Host, &Object, &T, Option<&Metadata>) -> Result<String, Error>
             + 'static,
     ) -> Result<(), Error> {
         self.add_display_bstr(move |host, instance, value, metadata| {
@@ -783,13 +779,12 @@ impl<T: 'static> TypedInstanceModel<T> {
     /// Adds a display callback that transfers a native UTF-16 string to the engine.
     pub fn add_display_bstr(
         &mut self,
-        display_string: impl Fn(&Host<'_>, &Object, &T, Option<&Metadata>) -> Result<BSTR, Error>
-            + 'static,
+        display_string: impl Fn(&Host, &Object, &T, Option<&Metadata>) -> Result<BSTR, Error> + 'static,
     ) -> Result<(), Error> {
         let model_id = self.context.model_id;
         let display_string = Rc::new(
-            move |host: &mut Host<'_>, instance: &Object, metadata: Option<&Metadata>| {
-                let host: &Host<'_> = host;
+            move |host: &mut Host, instance: &Object, metadata: Option<&Metadata>| {
+                let host: &Host = host;
                 read(host, instance, model_id, |value| {
                     display_string(host, instance, value, metadata)
                 })
@@ -807,17 +802,15 @@ impl<T: 'static> TypedInstanceModel<T> {
     /// Adds an equality comparison against arbitrary DbgModel objects.
     pub fn add_equatable(
         &mut self,
-        are_equal: impl Fn(&Host<'_>, &Object, &T, &Object) -> Result<bool, Error> + 'static,
+        are_equal: impl Fn(&Host, &Object, &T, &Object) -> Result<bool, Error> + 'static,
     ) -> Result<(), Error> {
         let model_id = self.context.model_id;
-        let are_equal = Rc::new(
-            move |host: &mut Host<'_>, instance: &Object, other: &Object| {
-                let host: &Host<'_> = host;
-                read(host, instance, model_id, |value| {
-                    are_equal(host, instance, value, other)
-                })
-            },
-        );
+        let are_equal = Rc::new(move |host: &mut Host, instance: &Object, other: &Object| {
+            let host: &Host = host;
+            read(host, instance, model_id, |value| {
+                are_equal(host, instance, value, other)
+            })
+        });
         let concept = sys_provider::equatable_concept_object(Rc::new(TypedEquatableConcept {
             session: Rc::clone(&self.context.session),
             are_equal,
@@ -828,17 +821,15 @@ impl<T: 'static> TypedInstanceModel<T> {
     /// Adds an ordering comparison against arbitrary DbgModel objects.
     pub fn add_comparable(
         &mut self,
-        compare: impl Fn(&Host<'_>, &Object, &T, &Object) -> Result<i32, Error> + 'static,
+        compare: impl Fn(&Host, &Object, &T, &Object) -> Result<i32, Error> + 'static,
     ) -> Result<(), Error> {
         let model_id = self.context.model_id;
-        let compare = Rc::new(
-            move |host: &mut Host<'_>, instance: &Object, other: &Object| {
-                let host: &Host<'_> = host;
-                read(host, instance, model_id, |value| {
-                    compare(host, instance, value, other)
-                })
-            },
-        );
+        let compare = Rc::new(move |host: &mut Host, instance: &Object, other: &Object| {
+            let host: &Host = host;
+            read(host, instance, model_id, |value| {
+                compare(host, instance, value, other)
+            })
+        });
         let concept = sys_provider::comparable_concept_object(Rc::new(TypedComparableConcept {
             session: Rc::clone(&self.context.session),
             compare,
@@ -851,7 +842,7 @@ impl<T: 'static> TypedInstanceModel<T> {
     /// The model must have been created with [`named`](Self::named).
     pub fn set_constructor(
         &mut self,
-        constructor: impl Fn(&mut Host<'_>, &[Object]) -> Result<T, Error> + 'static,
+        constructor: impl Fn(&mut Host, &[Object]) -> Result<T, Error> + 'static,
     ) -> Result<(), Error> {
         if self.name.is_none() {
             return Err(Error::new(
@@ -860,7 +851,7 @@ impl<T: 'static> TypedInstanceModel<T> {
             ));
         }
         let context = Rc::downgrade(&self.context);
-        let constructor = Rc::new(move |host: &mut Host<'_>, arguments: &[Object]| {
+        let constructor = Rc::new(move |host: &mut Host, arguments: &[Object]| {
             let context = context
                 .upgrade()
                 .ok_or_else(|| Error::new(E_FAIL, "typed instance model has been dropped"))?;
@@ -883,7 +874,7 @@ impl<T: 'static> TypedInstanceModel<T> {
     /// be accepted by that constructor to recreate an equivalent instance.
     pub fn add_deconstructor(
         &mut self,
-        deconstructor: impl Fn(&Host<'_>, &Object, &T) -> Result<Vec<Object>, Error> + 'static,
+        deconstructor: impl Fn(&Host, &Object, &T) -> Result<Vec<Object>, Error> + 'static,
     ) -> Result<(), Error> {
         let model_name = self.name.clone().ok_or_else(|| {
             Error::new(
@@ -898,8 +889,8 @@ impl<T: 'static> TypedInstanceModel<T> {
             ));
         }
         let model_id = self.context.model_id;
-        let deconstructor = Rc::new(move |host: &mut Host<'_>, instance: &Object| {
-            let host: &Host<'_> = host;
+        let deconstructor = Rc::new(move |host: &mut Host, instance: &Object| {
+            let host: &Host = host;
             read(host, instance, model_id, |value| {
                 deconstructor(host, instance, value)
             })
@@ -914,11 +905,7 @@ impl<T: 'static> TypedInstanceModel<T> {
     }
 
     /// Invokes the model's DbgModel constructor concept with the supplied arguments.
-    pub fn construct_instance(
-        &self,
-        host: &Host<'_>,
-        arguments: &[Object],
-    ) -> Result<Object, Error> {
+    pub fn construct_instance(&self, host: &Host, arguments: &[Object]) -> Result<Object, Error> {
         self.context
             .model
             .with(host)
@@ -934,7 +921,7 @@ impl<T: 'static> TypedInstanceModel<T> {
     /// Unregisters the named model if it was created with [`named`](Self::named).
     ///
     /// Dropping the model also unregisters it.
-    pub fn unregister(&self, host: &Host<'_>) -> Result<(), Error> {
+    pub fn unregister(&self, host: &Host) -> Result<(), Error> {
         if let Some(name) = &self.name {
             self.registration
                 .remove(|| host.unregister_named_model(name))?;

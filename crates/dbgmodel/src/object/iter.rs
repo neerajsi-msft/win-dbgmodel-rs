@@ -36,7 +36,7 @@ impl<'h> Key<'h> {
 /// Enumerates an object's keys; advancing it may run extension code, so it
 /// borrows the host.
 pub struct KeyEnumerator<'h> {
-    host: &'h Host<'h>,
+    host: &'h Host,
     enumerator: sys_concepts::KeyEnumerator,
     done: bool,
 }
@@ -105,7 +105,7 @@ impl<'h> IteratedObject<'h> {
 /// Iterates an iterable object; advancing it may run extension code, so it
 /// borrows the host.
 pub struct ModelIterator<'h> {
-    host: &'h Host<'h>,
+    host: &'h Host,
     iterator: sys_concepts::ModelIterator,
     dimensionality: usize,
     done: bool,
@@ -113,7 +113,7 @@ pub struct ModelIterator<'h> {
 
 impl<'h> ModelIterator<'h> {
     pub(super) fn new(
-        host: &'h Host<'_>,
+        host: &'h Host,
         iterator: sys_concepts::ModelIterator,
         dimensionality: usize,
     ) -> Self {
@@ -192,7 +192,7 @@ impl Iterator for RawEnumerator {
 }
 
 impl<'h> KeyEnumerator<'h> {
-    pub(super) fn new(host: &'h Host<'_>, enumerator: sys_concepts::KeyEnumerator) -> Self {
+    pub(super) fn new(host: &'h Host, enumerator: sys_concepts::KeyEnumerator) -> Self {
         Self {
             host,
             enumerator,

@@ -8,7 +8,7 @@ pub struct HostContext(pub(crate) sys_host::HostContext);
 
 impl HostContext {
     /// Returns the debugger's current context.
-    pub fn current(host: &Host<'_>) -> Result<Self, Error> {
+    pub fn current(host: &Host) -> Result<Self, Error> {
         host.current_context()
     }
 
@@ -29,13 +29,13 @@ impl HostContext {
 }
 
 impl BoxObject for HostContext {
-    fn box_object(self, host: &Host<'_>) -> Result<Object, Error> {
+    fn box_object(self, host: &Host) -> Result<Object, Error> {
         (&self).box_object(host)
     }
 }
 
 impl BoxObject for &HostContext {
-    fn box_object(self, host: &Host<'_>) -> Result<Object, Error> {
+    fn box_object(self, host: &Host) -> Result<Object, Error> {
         host.manager()
             .context_object(&self.0)
             .map(Object::from_sys)
