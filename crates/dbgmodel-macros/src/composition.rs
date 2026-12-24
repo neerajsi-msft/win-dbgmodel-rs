@@ -1,6 +1,6 @@
 use super::*;
 use quote::format_ident;
-use syn::{DeriveInput, Item, ItemMod, Path};
+use syn::{DeriveInput, Item, ItemMod, ItemStruct, Path};
 
 const MODEL_ATTRIBUTES: &[&str] = &["extend", "type_model", "type_extension", "instance_model"];
 
@@ -131,15 +131,13 @@ impl Group {
         Ok(())
     }
 
-    pub(super) fn instance(&mut self, implementation: &ItemImpl) -> syn::Result<Tokens> {
-        let ty = &implementation.self_ty;
-        let condition = cfg_condition(&implementation.attrs)?;
-        let field = self.slot(&condition, quote!(::dbgmodel::TypedInstanceModel<#ty>));
+    pub(super) fn instance(&mut self, ty: &Type, condition: &Tokens) -> Tokens {
+        let field = self.slot(condition, quote!(::dbgmodel::TypedInstanceModel<#ty>));
         self.register.push(quote! {
             #[cfg(#condition)]
             self.#field.set(<#ty>::register_dbgmodel_instance_model(host)?);
         });
-        Ok(quote! {
+        quote! {
             #[cfg(#condition)]
             impl #ty {
                 /// The typed model owned by the current extension.
@@ -147,7 +145,7 @@ impl Group {
                     <__DbgModelRegistrations as ::dbgmodel::__private::RegisteredModule>::registrations()?.#field.get()
                 }
             }
-        })
+        }
     }
 
     pub(super) fn aliases(&mut self, implementation: &mut ItemImpl) -> syn::Result<()> {
@@ -197,27 +195,28 @@ impl Group {
             return Ok(quote!(#implementation));
         };
         let attr = implementation.attrs.remove(index);
+        if kind == "instance_model" {
+            return Err(syn::Error::new_spanned(
+                attr,
+                "in a `#[dbgmodel::models]` module, `#[derive(dbgmodel::DbgModel)]` on the struct \
+                 declares the instance model; put options in `#[dbgmodel(...)]` on the struct",
+            ));
+        }
         let args = match attr.meta {
             Meta::Path(_) => Tokens::new(),
             Meta::List(list) => list.tokens,
             other => return Err(syn::Error::new_spanned(other, "expected a model attribute")),
         };
-        if kind == "instance_model" {
-            let options =
-                syn::parse::Parser::parse2(Punctuated::<Meta, Token![,]>::parse_terminated, args)?;
-            expand_instance_model(options, implementation, Some(self))
-        } else {
-            let target = match kind {
-                "extend" => Target::Extend,
-                "type_model" => Target::TypeModel,
-                _ => Target::TypeExtension,
-            };
-            let options = syn::parse::Parser::parse2(
-                |input: syn::parse::ParseStream| TargetOptions::parse(target, input),
-                args,
-            )?;
-            expand_model(options, implementation, Some(self))
-        }
+        let target = match kind {
+            "extend" => Target::Extend,
+            "type_model" => Target::TypeModel,
+            _ => Target::TypeExtension,
+        };
+        let options = syn::parse::Parser::parse2(
+            |input: syn::parse::ParseStream| TargetOptions::parse(target, input),
+            args,
+        )?;
+        expand_model(options, implementation, Some(self))
     }
 
     fn finish(self) -> Tokens {
@@ -267,6 +266,96 @@ pub(super) fn registration_group<'a>(
     Ok(group)
 }
 
+/// An instance model declared by a `#[derive(DbgModel)]` struct.
+struct ModelStruct {
+    ty: Type,
+    condition: Tokens,
+    members: InstanceMembers,
+}
+
+fn derives_dbgmodel(attributes: &[syn::Attribute]) -> bool {
+    attributes
+        .iter()
+        .filter(|a| a.path().is_ident("derive"))
+        .any(|a| {
+            a.parse_args_with(Punctuated::<Path, Token![,]>::parse_terminated)
+                .is_ok_and(|paths| {
+                    paths
+                        .iter()
+                        .any(|p| p.segments.last().is_some_and(|s| s.ident == "DbgModel"))
+                })
+        })
+}
+
+/// Takes the model options in `#[dbgmodel(...)]` off the struct.
+fn model_struct(item: &mut ItemStruct, errors: &mut Tokens) -> syn::Result<ModelStruct> {
+    if !item.generics.params.is_empty() {
+        return Err(syn::Error::new_spanned(
+            &item.generics,
+            "a generic instance model cannot be registered automatically; define it outside \
+             the `#[dbgmodel::models]` module and use `#[dbgmodel::instance_model(manual)]`",
+        ));
+    }
+    let mut options = InstanceOptions::default();
+    item.attrs.retain(|attr| {
+        if !attr.path().is_ident("dbgmodel") {
+            return true;
+        }
+        let parsed = attr
+            .parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
+            .and_then(|metas| {
+                metas.iter().try_for_each(|meta| {
+                    options.parse(meta, "expected `name = \"...\"` or `display`")
+                })
+            });
+        if let Err(error) = parsed {
+            errors.extend(error.into_compile_error());
+        }
+        false
+    });
+    let ident = &item.ident;
+    Ok(ModelStruct {
+        ty: parse_quote!(#ident),
+        condition: cfg_condition(&item.attrs)?,
+        members: InstanceMembers::new(options),
+    })
+}
+
+/// The name of the struct whose members an inherent, non-generic impl in
+/// this module can declare.
+fn local_owner(implementation: &ItemImpl) -> Option<String> {
+    if implementation.trait_.is_some() || !implementation.generics.params.is_empty() {
+        return None;
+    }
+    match &*implementation.self_ty {
+        Type::Path(path) if path.qself.is_none() => path.path.get_ident().map(Ident::to_string),
+        _ => None,
+    }
+}
+
+fn has_members(implementation: &ItemImpl) -> bool {
+    implementation.items.iter().any(|item| {
+        matches!(item, ImplItem::Fn(function)
+            if function.attrs.iter().any(|a| member_attribute_name(a).is_some()))
+    })
+}
+
+/// Keeps the original methods visible to the editor without expanding the
+/// failed declaration again as a standalone model.
+fn strip_model_attributes(implementation: &mut ItemImpl) {
+    implementation
+        .attrs
+        .retain(|a| attribute_name(a, MODEL_ATTRIBUTES).is_none());
+    for item in &mut implementation.items {
+        if let ImplItem::Fn(method) = item {
+            method.attrs.retain(|a| {
+                member_attribute_name(a).is_none()
+                    && attribute_name(a, &["function_alias"]).is_none()
+            });
+        }
+    }
+}
+
 pub(super) fn models(mut module: ItemMod) -> syn::Result<Tokens> {
     let Some((_, items)) = &mut module.content else {
         return Err(syn::Error::new_spanned(
@@ -274,31 +363,164 @@ pub(super) fn models(mut module: ItemMod) -> syn::Result<Tokens> {
             "`models` requires an inline module",
         ));
     };
-    let mut group = Group::default();
+    let mut errors = Tokens::new();
+    let mut models = HashMap::new();
+    let mut order = Vec::new();
     for item in items.iter_mut() {
-        if let Item::Impl(implementation) = item {
-            match group.expand(implementation.clone()) {
-                Ok(expansion) => *item = Item::Verbatim(expansion),
-                Err(error) => {
-                    // Keep the original methods visible to the editor, but don't
-                    // expand the failed declaration again as a standalone model.
-                    implementation
-                        .attrs
-                        .retain(|a| attribute_name(a, MODEL_ATTRIBUTES).is_none());
-                    for item in &mut implementation.items {
-                        if let ImplItem::Fn(method) = item {
-                            method.attrs.retain(|a| {
-                                member_attribute_name(a).is_none()
-                                    && attribute_name(a, &["function_alias"]).is_none()
-                            });
-                        }
-                    }
-                    let message = error.into_compile_error();
-                    *item = Item::Verbatim(quote!(#implementation #message));
-                }
+        let Item::Struct(item) = item else { continue };
+        if !derives_dbgmodel(&item.attrs) {
+            continue;
+        }
+        let name = item.ident.to_string();
+        if models.contains_key(&name) {
+            errors.extend(
+                syn::Error::new_spanned(&item.ident, "duplicate instance model struct")
+                    .into_compile_error(),
+            );
+            continue;
+        }
+        match model_struct(item, &mut errors) {
+            Ok(model) => {
+                order.push(name.clone());
+                models.insert(name, model);
             }
+            Err(error) => errors.extend(error.into_compile_error()),
         }
     }
-    items.push(Item::Verbatim(group.finish()));
+
+    // Models register in source order: instance models at their struct.
+    let mut group = Group::default();
+    let mut output = Vec::with_capacity(items.len() + models.len() + 2);
+    for mut item in std::mem::take(items) {
+        match &mut item {
+            Item::Struct(declaration) => {
+                if let Some(model) = models.get(&declaration.ident.to_string()) {
+                    let registered = group.instance(&model.ty, &model.condition);
+                    let boxing = instance_boxing(&model.ty, &model.condition);
+                    output.push(item);
+                    output.push(Item::Verbatim(quote!(#registered #boxing)));
+                    continue;
+                }
+            }
+            Item::Impl(implementation) => {
+                let attributed = implementation
+                    .attrs
+                    .iter()
+                    .any(|a| attribute_name(a, MODEL_ATTRIBUTES).is_some());
+                let owner = local_owner(implementation).and_then(|name| models.get_mut(&name));
+                let result = match owner {
+                    Some(model) if !attributed => model
+                        .members
+                        .add(implementation)
+                        .and_then(|()| group.aliases(implementation)),
+                    _ if !attributed && has_members(implementation) => {
+                        Err(syn::Error::new_spanned(
+                            &implementation.self_ty,
+                            "model members need a `#[derive(dbgmodel::DbgModel)]` struct defined \
+                             in this module, or a model attribute such as \
+                             `#[dbgmodel::extend(...)]` on the impl",
+                        ))
+                    }
+                    _ => match group.expand(implementation.clone()) {
+                        Ok(expansion) => {
+                            output.push(Item::Verbatim(expansion));
+                            continue;
+                        }
+                        Err(error) => Err(error),
+                    },
+                };
+                if let Err(error) = result {
+                    strip_model_attributes(implementation);
+                    errors.extend(error.into_compile_error());
+                }
+            }
+            _ => {}
+        }
+        output.push(item);
+    }
+    for name in order {
+        let ModelStruct {
+            ty,
+            condition,
+            members,
+        } = models.remove(&name).expect("model struct was collected");
+        let register = members.finish(&ty, false);
+        output.push(Item::Verbatim(quote! {
+            #[cfg(#condition)]
+            impl #ty {
+                #register
+            }
+        }));
+    }
+    output.push(Item::Verbatim(group.finish()));
+    output.push(Item::Verbatim(errors));
+    *items = output;
     Ok(quote!(#module))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn expand(module: ItemMod) -> String {
+        models(module).unwrap().to_string()
+    }
+
+    #[test]
+    fn members_need_their_struct_in_the_module() {
+        let output = expand(parse_quote! {
+            mod points {
+                impl super::Point {
+                    #[dbgmodel::property]
+                    fn x(&self) -> u64 { 0 }
+                }
+            }
+        });
+        assert!(output.contains("struct defined in this module"));
+        assert!(!output.contains("register_dbgmodel_instance_model"));
+    }
+
+    #[test]
+    fn instance_model_attributes_point_to_the_struct() {
+        let output = expand(parse_quote! {
+            mod points {
+                #[derive(dbgmodel::DbgModel)]
+                struct Point;
+
+                #[dbgmodel::instance_model(name = "Point")]
+                impl Point {}
+            }
+        });
+        assert!(output.contains("on the struct declares the instance model"));
+    }
+
+    #[test]
+    fn struct_options_and_impl_blocks_form_one_model() {
+        let output = expand(parse_quote! {
+            mod points {
+                #[derive(Clone, DbgModel)]
+                #[dbgmodel(name = "Rust.Point")]
+                struct Point;
+
+                impl Point {
+                    #[dbgmodel::property]
+                    fn x(&self) -> u64 { 0 }
+                }
+
+                impl Point {
+                    #[dbgmodel::property]
+                    fn y(&self) -> u64 { 0 }
+                }
+            }
+        });
+        assert_eq!(
+            output
+                .matches("fn register_dbgmodel_instance_model")
+                .count(),
+            1
+        );
+        assert!(output.contains("\"Rust.Point\""));
+        assert!(output.contains("\"X\"") && output.contains("\"Y\""));
+        assert!(!output.contains("dbgmodel (name"));
+    }
 }

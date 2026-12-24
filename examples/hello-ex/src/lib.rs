@@ -30,12 +30,12 @@ mod points {
     /// borrow `&mut self`, cannot take a host or `ObjectRef`, and return Rust values
     /// that are boxed after the exclusive borrow ends.
     #[derive(dbgmodel::DbgModel)]
+    #[dbgmodel(name = "Rust.DbgModel.SamplePoint")]
     pub(super) struct SamplePoint {
         #[dbgmodel_property]
         value: u64,
     }
 
-    #[dbgmodel::instance_model(name = "Rust.DbgModel.SamplePoint")]
     impl SamplePoint {
         #[dbgmodel::constructor]
         pub(super) fn new(value: u64) -> Self {
@@ -146,7 +146,10 @@ mod points {
                 Err(Error::out_of_bounds("SamplePoint index is out of bounds"))
             }
         }
+    }
 
+    /// Members can be split across impl blocks in the struct's module.
+    impl SamplePoint {
         #[dbgmodel::equatable]
         fn equals(&self, other: u64) -> bool {
             self.value == other
@@ -187,7 +190,6 @@ mod process {
     #[derive(dbgmodel::DbgModel)]
     struct StackFrames(SessionObject);
 
-    #[dbgmodel::instance_model]
     impl StackFrames {
         #[dbgmodel::lazy_iterable]
         fn frames(&self) -> impl Cursor<Item = SessionObject> + use<> {

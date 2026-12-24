@@ -19,7 +19,6 @@ mod session {
         count: u64,
     }
 
-    #[dbgmodel::instance_model]
     impl Report {
         #[dbgmodel::property]
         fn detail(&self, host: &Host) -> Result<Object, Error> {
@@ -51,7 +50,6 @@ mod session {
     #[derive(dbgmodel::DbgModel)]
     struct ThreadIds(Object);
 
-    #[dbgmodel::instance_model]
     impl ThreadIds {
         #[dbgmodel::lazy_iterable]
         fn ids(&self, host: &Host) -> Result<impl Cursor<Item = Object> + use<>, Error> {

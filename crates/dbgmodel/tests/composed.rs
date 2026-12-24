@@ -19,7 +19,6 @@ mod first {
     #[derive(dbgmodel::DbgModel)]
     pub(super) struct Row;
 
-    #[dbgmodel::instance_model]
     impl Row {
         #[dbgmodel::property]
         fn value(&self) -> u64 {
@@ -38,9 +37,9 @@ mod first {
 #[dbgmodel::models]
 mod failing {
     #[derive(dbgmodel::DbgModel)]
+    #[dbgmodel(name = "")]
     struct Invalid;
 
-    #[dbgmodel::instance_model(name = "")]
     impl Invalid {
         #[dbgmodel::property]
         fn unused(&self) {}

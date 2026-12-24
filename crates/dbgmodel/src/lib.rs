@@ -21,9 +21,11 @@
 //!
 //! # Instance fields
 //!
-//! Derive [`DbgModel`] on the backing struct and put `#[instance_model]` on
-//! one inherent impl. Only `#[dbgmodel_property]` fields are exposed. A
-//! projected field and a computed member cannot share a debugger name:
+//! Derive [`DbgModel`] on the backing struct inside a [`macro@models`]
+//! module; its impls in that module supply the members. (Outside one, use
+//! `#[instance_model(manual)]` on one impl.) Only `#[dbgmodel_property]`
+//! fields are exposed. A projected field and a computed member cannot share
+//! a debugger name:
 //!
 //! ```compile_fail,E0080
 //! #[derive(dbgmodel::DbgModel)]

@@ -119,7 +119,7 @@ afterward. Compare `SamplePoint::display` and `SamplePoint::double` in [hello-ex
 | What you want to expose | What to use |
 | --- | --- |
 | New members on a named debugger model | `#[dbgmodel::extend("Debugger.Models.Process")]` |
-| A Rust-owned instance | `#[derive(dbgmodel::DbgModel)]` on the struct and `#[dbgmodel::instance_model]` on one impl |
+| A Rust-owned instance | `#[derive(dbgmodel::DbgModel)]` on a struct in a `#[dbgmodel::models]` module |
 | A read-only field on that instance | `#[dbgmodel_property]` on the field; unmarked fields stay private to Rust |
 | A computed property or callable method | `#[dbgmodel::property]` or `#[dbgmodel::method]` |
 | A base model for a native type | `#[dbgmodel::type_model("...")]` |

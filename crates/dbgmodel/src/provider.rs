@@ -41,17 +41,11 @@ pub trait InstanceModel: Sized + 'static {
 ///         count: u64,
 ///     }
 ///
-///     #[dbgmodel::instance_model]
-///     impl Summary {}
-///
 ///     #[derive(dbgmodel::DbgModel)]
 ///     struct Report {
 ///         #[dbgmodel_property]
 ///         summary: Shared<Summary>,
 ///     }
-///
-///     #[dbgmodel::instance_model]
-///     impl Report {}
 ///
 ///     fn make_report(host: &Host) -> Result<(Object, Object), Error> {
 ///         let summary = Shared::new(Summary { count: 42 });

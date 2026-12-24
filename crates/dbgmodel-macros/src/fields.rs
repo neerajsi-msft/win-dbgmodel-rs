@@ -105,7 +105,8 @@ pub(super) fn derive(input: DeriveInput) -> syn::Result<Tokens> {
 // The derive and impl can be in different modules. Match byte literals
 // because string equality is not const on the minimum supported Rust.
 pub(super) fn check_collisions(
-    implementation: &syn::ItemImpl,
+    ty: &syn::Type,
+    generic: bool,
     members: &[(Tokens, LitStr)],
 ) -> Tokens {
     if members.is_empty() {
@@ -122,7 +123,6 @@ pub(super) fn check_collisions(
     });
     // An anonymous constant runs during `cargo check`. Generic impls need
     // an inline constant instead, evaluated at monomorphization.
-    let ty = &implementation.self_ty;
     let check = quote! {
         let mut fields = <#ty as ::dbgmodel::__private::DbgModelFields>::NAMES;
         while let [field, rest @ ..] = fields {
@@ -133,10 +133,10 @@ pub(super) fn check_collisions(
             fields = rest;
         }
     };
-    if implementation.generics.params.is_empty() {
-        quote! { const _: () = { #check }; }
-    } else {
+    if generic {
         quote! { const { #check } }
+    } else {
+        quote! { const _: () = { #check }; }
     }
 }
 

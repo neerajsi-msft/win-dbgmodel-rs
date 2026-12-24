@@ -27,9 +27,9 @@ mod members {
     use super::State;
 
     #[derive(dbgmodel::DbgModel)]
+    #[dbgmodel(name = "Rust.DbgModel.UnloadTest")]
     struct Row;
 
-    #[dbgmodel::instance_model(name = "Rust.DbgModel.UnloadTest")]
     impl Row {
         #[dbgmodel::constructor]
         fn new() -> Self {
